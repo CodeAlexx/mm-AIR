@@ -1,0 +1,99 @@
+// Side-by-side export: source on the left, result on the right, one MP4 that plays both in sync.
+//
+// Every result frame is kept. The old argv used `-shortest`, which ends the output at the end of the
+// shortest stream; when the result's soundtrack ended a few milliseconds before its video, FFmpeg cut
+// the last video frames (11-29, the same defect AIR fixed in its own muxes). Now the result's frame
+// count and rate are read first, `-frames:v` pins the frame count, and the audio is padded or trimmed
+// to exactly that video length. The source is resampled to the result's frame rate and scaled to its
+// height; when the source is shorter its last frame holds.
+module app.mm_air.side_by_side
+
+import std.files as files
+import std.process as proc
+import std.text as text
+
+pub type Video = struct {
+  frames: u64,
+  fps_num: u64,
+  fps_den: u64
+}
+
+fn num(value: u64) -> string effects {alloc} { string.from_int(value) }
+
+// The ffprobe answer for one video stream: "<num>/<den>,<frames>" (fields may come in either order).
+pub fn parse_probe(answer: str) -> option<Video> effects {alloc} {
+  var fields: array<string> = text.split(str.view(text.trim(answer)), ",")
+  var frames: u64 = 0
+  var fps_num: u64 = 0
+  var fps_den: u64 = 0
+  var i: u64 = 0
+  loop {
+    if i >= array.len(fields) { break }
+    let field: string = text.trim(str.view(array.borrow(fields, i)))
+    var parts: array<string> = text.split(str.view(field), "/")
+    if array.len(parts) == 2 {
+      match text.parse_u64(str.view(array.borrow(parts, 0))) { some(v) => { fps_num = v }, none => {} }
+      match text.parse_u64(str.view(array.borrow(parts, 1))) { some(v) => { fps_den = v }, none => {} }
+    } else {
+      match text.parse_u64(str.view(field)) { some(v) => { frames = v }, none => {} }
+    }
+    i = i + 1
+  }
+  if frames == 0 or fps_num == 0 or fps_den == 0 { return option.none() }
+  option.some(Video { frames: frames, fps_num: fps_num, fps_den: fps_den })
+}
+
+// Decoded frame count and frame rate of `file`'s first video stream; `probe` is a scratch text file.
+pub fn probe_video(file: str, probe: str) -> result<Video, string> effects {alloc, fs.meta, fs.read, fs.write, process} {
+  match proc.check(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+      "stream=r_frame_rate,nb_read_frames", "-of", "csv=p=0", "-o", text.copy(probe), text.copy(file)]) {
+    ok(_) => {}, err(_) => { return result.err(text.concat("ffprobe could not read ", file)) },
+  }
+  let answer: string = match files.read_text(probe) { ok(v) => v, err(_) => { return result.err("ffprobe wrote nothing") } }
+  let _ = files.remove(probe)
+  match parse_probe(str.view(answer)) {
+    some(video) => result.ok(video),
+    none => result.err(text.concat("no video frames found in ", file)),
+  }
+}
+
+// Length of `video` in whole microseconds, rounded up, as an FFmpeg duration ("5041667us").
+pub fn duration(video: ref<Video>) -> string effects {alloc} {
+  let us: u64 = (video.frames * 1000000 * video.fps_den + video.fps_num - 1) / video.fps_num
+  text.concat(str.view(num(us)), "us")
+}
+
+pub fn argv(source: str, result_file: str, destination: str, video: ref<Video>) -> array<string> effects {alloc} {
+  let rate: string = text.concat(str.view(num(video.fps_num)), str.view(text.concat("/", str.view(num(video.fps_den)))))
+  var graph: string = string.copy("[0:v]fps=")
+  string.append(graph, str.view(rate))
+  string.append(graph, ",setsar=1[s];[s][1:v]scale2ref=w='trunc(oh*mdar/2)*2':h=ih[l][r];[r]setsar=1[r2];[l][r2]hstack=inputs=2[v]")
+  let length: string = duration(video)
+  var audio: string = string.copy("apad=whole_dur=")
+  string.append(audio, str.view(length))
+  string.append(audio, ",atrim=end=")
+  string.append(audio, str.view(length))
+  ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", text.copy(source), "-i", text.copy(result_file),
+    "-filter_complex", graph, "-map", "[v]", "-map", "1:a?", "-frames:v", num(video.frames), "-r", rate,
+    "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+    "-af", audio, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", text.copy(destination)]
+}
+
+// Build the side-by-side movie and check it holds every result frame.
+pub fn write(source: str, result_file: str, destination: str) -> result<unit, string>
+    effects {alloc, fs.meta, fs.read, fs.write, process} {
+  let probe: string = text.concat(destination, ".probe.txt")
+  let video: Video = try probe_video(result_file, str.view(probe))
+  match proc.check(argv(source, result_file, destination, video)) {
+    ok(_) => {}, err(_) => { return result.err("FFmpeg could not build the side-by-side movie") },
+  }
+  let written: Video = try probe_video(destination, str.view(probe))
+  if written.frames != video.frames {
+    var problem: string = string.copy("side-by-side movie has ")
+    string.append(problem, str.view(num(written.frames)))
+    string.append(problem, " frames, the result has ")
+    string.append(problem, str.view(num(video.frames)))
+    return result.err(problem)
+  }
+  result.ok(())
+}

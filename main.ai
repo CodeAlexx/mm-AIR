@@ -29,6 +29,7 @@ import "generate.ai" as generation
 import "character_sheet.ai" as character_sheet
 import "character_swap.ai" as character_swap
 import "masked_runtime.ai" as masked_runtime
+import "side_by_side.ai" as side_by_side
 import ".air/deps/sam3/mask.ai" as auto_mask
 import "sam31_mask.ai" as sam31_mask
 import "masked_edit.ai" as masked_edit
@@ -188,7 +189,7 @@ fn side_by_side_source(output: str) -> option<string> effects {alloc,fs.meta,fs.
 }
 
 // Source on the left, result on the right, one MP4 that plays both in sync. The
-// source is resampled to 24 FPS (the H3 output clock) and scaled to the result's
+// source is resampled to the result's frame rate and scaled to the result's
 // height; the result's soundtrack is kept.
 // A still Edit through the masked runtime keeps its PNG as the final file while H3 renders
 // into the runtime's own scratch MP4; the request is checked as that MP4.
@@ -211,15 +212,8 @@ fn make_side_by_side(output: string own) -> result<string, string>
   let stem: string = text.concat(str.view(path.stem(str.view(owned))), "-side-by-side")
   let destination: string = try library.unused_output(str.view(path.dirname(str.view(owned))),
     str.view(stem), ".mp4")
-  match proc.check(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", string.copy(str.view(source)),
-      "-i", string.copy(str.view(owned)), "-filter_complex",
-      "[0:v]fps=24,setsar=1[s];[s][1:v]scale2ref=w='trunc(oh*mdar/2)*2':h=ih[l][r];[r]setsar=1[r2];[l][r2]hstack=inputs=2[v]",
-      "-map", "[v]", "-map", "1:a?", "-shortest", "-c:v", "libx264", "-crf", "16",
-      "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-      "-movflags", "+faststart", string.copy(str.view(destination))]) {
-    ok(_) => result.ok(destination),
-    err(_) => result.err("FFmpeg could not build the side-by-side movie"),
-  }
+  let _ = try side_by_side.write(str.view(source), str.view(owned), str.view(destination))
+  result.ok(destination)
 }
 
 fn item_paths(source: ref<array<library.Item>>) -> array<string> effects {alloc} {

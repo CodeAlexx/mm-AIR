@@ -166,6 +166,7 @@
     "test": [
       {"name": "mm-air-flux1-contract", "entry": "tests/flux1_contract.ai"},
       {"name": "movie-project", "entry": "tests/movie_project.ai"},
+      {"name": "side-by-side", "entry": "tests/side_by_side.ai"},
       {
         "name": "native-generate",
         "entry": "tests/native_generate.ai"
@@ -275,6 +276,7 @@
     "relayvsr_post.ai",
     "prompt_lab.ai",
     "library.ai",
+    "side_by_side.ai",
     "safe_mode.ai",
     "parameters.ai",
     "native_generate.ai",
