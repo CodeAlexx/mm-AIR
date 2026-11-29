@@ -1925,6 +1925,7 @@ pub fn main(args: view<str>) -> i32
   var profile_index: u32 = default_h3_profile(h3_presets)
   var use_pi_h3: bool = false
   var pi_h3_profile: u32 = h3.profile_pi_4()
+  var pi_h3_dwd: bool = false   // the pixel-head adapter (steps list entries 2 and 3)
   var conditioner_projection_index: u32 = h3.projection_convrot_int8()
   var transformer_projection_index: u32 = h3.projection_convrot_int8()
   var attention_index: u32 = h3.attention_dense_int8()
@@ -2251,6 +2252,17 @@ pub fn main(args: view<str>) -> i32
     var video_swap_jobs:array<task<video_swap.Outcome>> = array.new()
     var people_jobs:array<task<people.Found>> = array.new()
     var progress_receivers: array<channel.Receiver> = array.new()
+    // The Krea worker (generation.krea_worker) keeps the Krea model loaded between Krea images.
+    // Started on the first Krea image; told to free its memory whenever any other GPU job starts.
+    var krea_workers: array<task<generation.Outcome>> = array.new()
+    var krea_worker_address: string = string.new()
+    let krea_signal_base = path.join(system.temp_directory(),text.concat("mm-air-krea-worker-",
+      string.from_int(time.monotonic_ns())))
+    let krea_release_path = text.concat(str.view(krea_signal_base),"-release")
+    let krea_quit_path = text.concat(str.view(krea_signal_base),"-quit")
+    let krea_address_path = text.concat(str.view(krea_signal_base),"-address")
+    var krea_gpu_tasks: u64 = 0
+    var krea_spawned: bool = false
     match desk.connect(session) {
       err(problem) => { result_code = fail(problem) },
       ok(_) => {
@@ -2329,6 +2341,14 @@ pub fn main(args: view<str>) -> i32
           prompt_window_seconds,prompt_overlap_seconds)
         let _ = desk.set_bool(session,"gen_history_empty","visible",safe_mode.visible_count(safe,history)==0)
         loop {
+          // Another GPU job just started: the Krea worker frees the model it keeps loaded.
+          let gpu_task_count = array.len(generations) + array.len(prompt_jobs) + array.len(auto_mask_jobs) +
+            array.len(video_swap_jobs) + array.len(people_jobs)
+          if gpu_task_count > krea_gpu_tasks and not krea_spawned and str.len(str.view(krea_worker_address)) != 0 {
+            let _ = files.write_text(str.view(krea_release_path),"release")
+          }
+          krea_gpu_tasks = gpu_task_count
+          krea_spawned = false
           if pending_parameters != "" {
             if parameters.is_retired_flux3(pending_parameters){
               let restored_prompt=parameters.retired_flux3_prompt(str.view(pending_parameters))
@@ -3080,6 +3100,7 @@ pub fn main(args: view<str>) -> i32
                 apply_parameter_widgets(session, restored, profile_index)
                 let _ = desk.set_bool(session,"gen_use_pi_h3","active",use_pi_h3)
                 let _ = desk.set_bool(session,"gen_pi_h3_steps","visible",use_pi_h3)
+                pi_h3_dwd = false
                 let _ = desk.set_number(session,"gen_pi_h3_steps","selected",
                   if pi_h3_profile==h3.profile_pi_2(){1.0}else{0.0})
                 model_widgets(session,model_index,character_sheet_mode,generation_mode)
@@ -5585,8 +5606,10 @@ pub fn main(args: view<str>) -> i32
               } else { "Standard H3 schedule ready" })
             }
             if id == "gen_pi_h3_steps" {
-              pi_h3_profile = if desk.number(event,"value")==1.0 {h3.profile_pi_2()}
+              let pi_choice: f64 = desk.number(event,"value")
+              pi_h3_profile = if pi_choice==1.0 or pi_choice==3.0 {h3.profile_pi_2()}
                 else {h3.profile_pi_4()}
+              pi_h3_dwd = pi_choice>=2.0
             }
             if id == "gen_conditioner_projection" {
               conditioner_projection_index = h3.projection_convrot_int8()
@@ -8772,9 +8795,40 @@ pub fn main(args: view<str>) -> i32
                     generation_status(session,channel.message(held))
                     continue },
                 }
-                var work = generation.KreaJob {sources:sources,request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
+                if str.len(str.view(krea_worker_address)) == 0 {
+                  let _ = files.remove(str.view(krea_release_path))
+                  let _ = files.remove(str.view(krea_quit_path))
+                  match channel.open(2,65536) {
+                    ok(control) => {
+                      var started_control = control
+                      let start = generation.KreaWorkerStart {control:channel.ticket(started_control),
+                        release_path:string.copy(str.view(krea_release_path)),quit_path:string.copy(str.view(krea_quit_path)),
+                        address_path:string.copy(str.view(krea_address_path))}
+                      array.push(krea_workers,task.spawn(start,fn=generation.krea_worker))
+                      match channel.recv(started_control,time.monotonic_ns()+30000000000) {
+                        ok(received) => {
+                          match received {
+                            some(message) => {
+                              match channel.text_of(message) { some(value) => { krea_worker_address = value }, none => {} }
+                            },
+                            none => {},
+                          }
+                        },
+                        err(_) => {},
+                      }
+                      let _ = channel.close(started_control)
+                    },
+                    err(_) => {},
+                  }
+                  if str.len(str.view(krea_worker_address)) == 0 {
+                    io.ewrite("mm-air: the Krea worker did not start; Krea loads its model per image\n")
+                  }
+                }
+                var work = generation.KreaJob {sources:sources,request:request,progress:generation_ticket(receiver,str.view(generation_session_tag)),
+                  worker:string.copy(str.view(krea_worker_address))}
                 array.push(progress_receivers,receiver)
                 array.push(generations,task.spawn(work,fn=generation.run_krea))
+                krea_spawned = true
                 let _ = desk.set_bool(session,"generate_action","sensitive",false)
                 let _ = desk.set_text(session,"gen_run_state","Generating")
                 let _ = desk.set_text(session,"gen_batch_status","Running")
@@ -8993,6 +9047,7 @@ pub fn main(args: view<str>) -> i32
                     generation.enable_reference_video_match(job)
                   }
                   if guided { generation.enable_guide_video(job,str.view(swap_source_video)) }
+                  if pi_h3_request and pi_h3_dwd { generation.enable_pi_dwd(job) }
                   generation.set_windows(job,v2v_window_frames,v2v_overlap_frames,v2v_short_last,v2v_color_match)
                   if swap and masked and str.len(str.view(swap_motion_reference))!=0 {
                     generation.set_masked_composite_source(job,str.view(vs_part_video))
@@ -9230,6 +9285,11 @@ pub fn main(args: view<str>) -> i32
           }
         }
       },
+    }
+    if array.len(krea_workers) != 0 {
+      let _ = files.write_text(str.view(krea_quit_path),"quit")
+      let _ = task.join(option.unwrap(array.pop(krea_workers)))
+      let _ = files.remove(str.view(krea_quit_path))
     }
     desk.close(session)
     let _ = proc.settle(hosts, session.root, 2000, 300)
