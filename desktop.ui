@@ -50,6 +50,12 @@
   <object class="GtkAdjustment" id="movie_drift_matched_adjustment"><property name="lower">0</property><property name="upper">12</property><property name="step-increment">1</property><property name="value">5</property></object>
   <object class="GtkAdjustment" id="movie_drift_taper_adjustment"><property name="lower">0</property><property name="upper">12</property><property name="step-increment">1</property><property name="value">2</property></object>
   <object class="GtkAdjustment" id="movie_drift_amount_adjustment"><property name="lower">0</property><property name="upper">1</property><property name="step-increment">0.05</property><property name="value">0.35</property></object>
+  <object class="GtkAdjustment" id="chop_split_adjustment"><property name="lower">1</property><property name="upper">1000000</property><property name="step-increment">1</property><property name="page-increment">10</property><property name="value">5</property></object>
+  <object class="GtkAdjustment" id="chop_frames_adjustment"><property name="lower">22</property><property name="upper">100000</property><property name="step-increment">17</property><property name="page-increment">17</property><property name="value">124</property></object>
+  <object class="GtkAdjustment" id="chop_fps_adjustment"><property name="lower">1</property><property name="upper">120</property><property name="step-increment">1</property><property name="value">24</property></object>
+  <object class="GtkStringList" id="chop_grid_list"><items><item>H3 · 17k+5 frames</item><item>LTX · 8k+1 frames</item></items></object>
+  <object class="GtkStringList" id="chop_round_list"><items><item>Nearest grid size</item><item>Round down</item><item>Round up</item></items></object>
+  <object class="GtkStringList" id="chop_unit_list"><items><item>seconds each</item><item>frames each</item><item>equal parts</item></items></object>
   <object class="GtkAdjustment" id="gen_duration_adjustment">
     <property name="lower">0.1666666666666667</property><property name="upper">178956970.625</property><property name="step-increment">0.0416666666666667</property><property name="page-increment">1</property><property name="value">5</property>
   </object>
@@ -294,6 +300,11 @@
           <child><object class="GtkToggleButton" id="nav_prompt"><property name="group">nav_generate</property><property name="tooltip-text">Prompt Lab · Ctrl+6</property><style><class name="mode-button"/></style>
             <child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">5</property>
               <child><object class="GtkLabel"><property name="label">Prompt</property><property name="ellipsize">end</property></object></child>
+            </object></child>
+          </object></child>
+          <child><object class="GtkToggleButton" id="nav_chop"><property name="group">nav_generate</property><property name="tooltip-text">Audio chopper</property><style><class name="mode-button"/></style>
+            <child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">5</property>
+              <child><object class="GtkLabel"><property name="label">Chop</property><property name="ellipsize">end</property></object></child>
             </object></child>
           </object></child>
           <child><object class="GtkBox"><property name="vexpand">true</property></object></child>
@@ -1303,6 +1314,47 @@
               <child><object class="GtkBox"><property name="spacing">9</property><property name="margin-start">16</property><property name="margin-end">16</property><property name="margin-bottom">10</property>
                 <child><object class="GtkLabel" id="prompt_availability"><property name="label">4B local · resident BF16 · one request at a time</property><property name="hexpand">true</property><property name="xalign">0</property><style><class name="capability-note"/></style></object></child>
                 <child><object class="GtkLabel" id="prompt_metrics"><property name="label">No request measured</property><style><class name="timecode-cyan"/></style></object></child>
+              </object></child>
+            </object>
+          </property></object></child>
+          <!-- Audio chopper: soundtrack, waveform, segments on the frame grid -->
+          <child><object class="GtkStackPage"><property name="name">chop</property><property name="child">
+            <object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">10</property><property name="margin-start">18</property><property name="margin-end">18</property><property name="margin-top">15</property><property name="margin-bottom">12</property>
+              <child><object class="GtkLabel"><property name="label">Audio chopper</property><property name="xalign">0</property><style><class name="section-title"/></style></object></child>
+              <child><object class="GtkLabel"><property name="label">Cut a soundtrack into clips whose lengths sit on the video frame grid. Each segment can be the audio of one generated clip, in order.</property><property name="wrap">true</property><property name="xalign">0</property><style><class name="capability-note"/></style></object></child>
+              <child><object class="GtkBox"><property name="spacing">8</property>
+                <child><object class="GtkButton" id="chop_open"><property name="label">Open soundtrack…</property><property name="tooltip-text">Any audio file, or a video with sound</property></object></child>
+                <child><object class="GtkLabel" id="chop_source"><property name="label">No soundtrack</property><property name="hexpand">true</property><property name="xalign">0</property><property name="ellipsize">middle</property><style><class name="muted"/></style></object></child>
+                <child><object class="GtkDropDown" id="chop_grid"><property name="model">chop_grid_list</property><property name="selected">0</property><property name="tooltip-text">Frame grid the segment lengths snap to. H3 clips are 17k+5 frames (22 is the shortest); LTX clips are 8k+1.</property></object></child>
+                <child><object class="GtkDropDown" id="chop_round"><property name="model">chop_round_list</property><property name="selected">0</property><property name="tooltip-text">How a length that falls between two grid sizes is rounded</property></object></child>
+                <child><object class="GtkLabel"><property name="label">fps</property><style><class name="capability-note"/></style></object></child>
+                <child><object class="GtkSpinButton" id="chop_fps"><property name="adjustment">chop_fps_adjustment</property><property name="numeric">true</property><property name="tooltip-text">Frame rate of the clips. H3 is 24.</property></object></child>
+              </object></child>
+              <child><object class="GtkBox"><property name="spacing">8</property>
+                <child><object class="GtkLabel"><property name="label">Split into segments of</property></object></child>
+                <child><object class="GtkSpinButton" id="chop_split_amount"><property name="adjustment">chop_split_adjustment</property><property name="digits">2</property><property name="numeric">true</property></object></child>
+                <child><object class="GtkDropDown" id="chop_split_unit"><property name="model">chop_unit_list</property><property name="selected">0</property></object></child>
+                <child><object class="GtkButton" id="chop_split_go"><property name="label">Split</property><property name="tooltip-text">Replace the current cuts with an even split on the frame grid</property></object></child>
+              </object></child>
+              <child><object class="GtkFrame"><style><class name="control-monitor"/></style><child><object class="GtkOverlay" id="chop_wave"><property name="hexpand">true</property><child><object class="GtkPicture" id="chop_wave_picture"><property name="can-shrink">true</property><property name="content-fit">fill</property><property name="height-request">180</property></object></child></object></child></object></child>
+              <child><object class="GtkLabel" id="chop_status"><property name="label">Open a soundtrack to start</property><property name="xalign">0</property><property name="wrap">true</property><style><class name="capability-note"/></style></object></child>
+              <child><object class="GtkBox"><property name="spacing">12</property><property name="vexpand">true</property>
+                <child><object class="GtkScrolledWindow"><property name="width-request">380</property><property name="vexpand">true</property><property name="hscrollbar-policy">never</property><child><object class="GtkListBox" id="chop_segments"></object></child></object></child>
+                <child><object class="GtkBox" id="chop_segment_box"><property name="orientation">vertical</property><property name="spacing">8</property><property name="hexpand">true</property><property name="sensitive">false</property>
+                  <child><object class="GtkLabel" id="chop_info"><property name="label">No segments yet</property><property name="wrap">true</property><property name="xalign">0</property></object></child>
+                  <child><object class="GtkBox"><property name="spacing">8</property>
+                    <child><object class="GtkLabel"><property name="label">Frames</property></object></child>
+                    <child><object class="GtkSpinButton" id="chop_frames"><property name="adjustment">chop_frames_adjustment</property><property name="numeric">true</property><property name="tooltip-text">Frame count of the selected segment; each step is one grid size. Later cuts move with it.</property></object></child>
+                    <child><object class="GtkButton" id="chop_shorter"><property name="label">Shorter</property></object></child>
+                    <child><object class="GtkButton" id="chop_longer"><property name="label">Longer</property></object></child>
+                  </object></child>
+                  <child><object class="GtkCheckButton" id="chop_stretch"><property name="label">Dragging a cut stretches the next segment (default: later segments shift)</property></object></child>
+                  <child><object class="GtkBox"><property name="spacing">8</property>
+                    <child><object class="GtkButton" id="chop_save"><property name="label">Save segments…</property><property name="tooltip-text">Write every segment as a WAV file (32 kHz stereo) into a folder you pick</property></object></child>
+                    <child><object class="GtkButton" id="chop_use"><property name="label">Use in Generate</property><property name="tooltip-text">Put the selected segment in Generate as the audio reference (Ref2VA) with its exact length</property></object></child>
+                    <child><object class="GtkButton" id="chop_use_next"><property name="label">Use next segment</property><property name="tooltip-text">Select the following segment and put it in Generate</property></object></child>
+                  </object></child>
+                </object></child>
               </object></child>
             </object>
           </property></object></child>
