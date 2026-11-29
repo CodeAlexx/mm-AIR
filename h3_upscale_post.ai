@@ -14,7 +14,6 @@ import std.text as text
 import std.inference.h3.media as h3_media
 import std.inference.h3.session as session
 import std.inference.h3.upscale_video as upscale_video
-import std.inference.h3.upscaler_select as upscaler_select
 
 // kind: 0 = 3D (h3_upscaler_lms_v0.1, today's), 1 = 3D v1, 2 = 2D v1, 3..6 = model-free resize
 // (nearest, bilinear, area, bicubic). scale: 0 = 1.5x, 1 = 2x. tier: 0..5 = the 2D sharpness tier 1..6.
@@ -129,32 +128,35 @@ fn metadata(value:Settings,model_file:str,clips:u64,source:str,output:str)->resu
 }
 
 // ---- AIR BRIDGE: the only calls into the AIR upscaler modules ----
-// Assumed API (upscaler_select.ai and the chain entry of upscale_video.ai, written in parallel):
-//   upscaler_select.open(checkpoint:str)->result<Upscaler,string>        3D or 2D by the checkpoint's key layout
-//   upscaler_select.open_resize(mode:str)->result<Upscaler,string>       "nearest" | "bilinear" | "area" | "bicubic"
-//   upscaler_select.set_tier(upscaler:ref<Upscaler>,tier:u64)->unit      2D sharpness tier 1..6 (ignored by 3D)
-//   upscaler_select.close(upscaler:ref<Upscaler>)->unit
-//   upscale_video.run_selected(context,stream,sources,source,upscaler,factor,geometry,scratch,output)
-//   upscale_video.run_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,scratch,output)
-fn bridge_open(value:Settings,model_file:str)->result<upscaler_select.Upscaler,string>
-    effects {alloc,fs.read,fs.write,fs.meta,gpu} {
-  if model_free(value.kind){return upscaler_select.open_resize(resize_name(value.kind))}
-  var opened=try upscaler_select.open(model_file)
-  upscaler_select.set_tier(opened,cast.wrap(value.tier)+1)
-  result.ok(opened)
+// std.inference.h3.upscaler_select (behind upscale_video) takes a spec: a checkpoint (3D or 2D by its key layout,
+// "FILE?tier=N" for the 2D sharpness tier 1..6) or a method word ("nearest" | "bilinear" | "area" | "bicubic").
+fn bridge_open(value:Settings,model_file:str)->result<string,string> effects {alloc} {
+  if model_free(value.kind){return result.ok(string.copy(resize_name(value.kind)))}
+  let tier:u64=cast.wrap(value.tier)+1
+  result.ok(text.concat(str.view(text.concat(model_file,"?tier=")),str.view(string.from_int(tier))))
 }
 
 fn bridge_single(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,source:str,
-    upscaler:ref<upscaler_select.Upscaler>,factor:f64,geometry:h3_media.Geometry,scratch:str,output:str)
+    spec:str,factor:f64,geometry:h3_media.Geometry,scratch:str,output:str)
     ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
-  upscale_video.run_selected(context,stream,sources,source,upscaler,factor,geometry,scratch,output)
+  upscale_video.run(context,stream,sources,source,spec,factor,geometry,scratch,output)
 }
 
+// Several clips: each clip's frame count from its file (snapped to the 17n+5 grid); no shared head is known here, so
+// the clips join with plain cuts (head 0) and are decoded together once.
 fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,
-    clips:ref<array<string>>,upscaler:ref<upscaler_select.Upscaler>,factor:f64,window_frames:u64,
-    overlap_frames:u64,scratch:str,output:str)
+    clips:ref<array<string>>,spec:str,factor:f64,width:u64,height:u64,work_root:str,scratch:str,output:str)
     ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
-  upscale_video.run_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,scratch,output)
+  var chain:array<upscale_video.ChainClip>=array.new()
+  var at:u64=0
+  loop{if at>=array.len(clips){break}
+    let info=try repair_runtime.inspect(str.view(array.borrow(clips,at)),work_root)
+    if info.frames<5{return result.err("A chain clip is shorter than five frames")}
+    let grid:u64=5+17*((info.frames-5+8)/17)
+    array.push(chain,upscale_video.ChainClip{source:string.copy(str.view(array.borrow(clips,at))),frames:grid,head:0})
+    at=at+1}
+  upscale_video.run_chain(context,stream,sources,chain,spec,factor,width,height,upscale_video.chain_settings(),
+    scratch,output)
 }
 // ---- end AIR BRIDGE ----
 
@@ -237,12 +239,11 @@ pub fn run(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<array<st
   let factor=scale_factor(value.scale)
   let chained=value.chain or array.len(clips)>1
   let done=if chained{
-    bridge_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,
+    bridge_chain(context,stream,sources,clips,str.view(upscaler),factor,info.width,info.height,work_root,
       str.view(scratch),str.view(silent))
   }else{
-    bridge_single(context,stream,sources,first,upscaler,factor,geometry,str.view(scratch),str.view(silent))
+    bridge_single(context,stream,sources,first,str.view(upscaler),factor,geometry,str.view(scratch),str.view(silent))
   }
-  upscaler_select.close(upscaler)
   let _=agpu.close_stream(stream)
   let _=agpu.close(context)
   match done{ok(_)=>{},err(problem)=>{
