@@ -44,6 +44,7 @@ import ".air/deps/h3_repair/motion.ai" as repair_motion
 import ".air/deps/h3_repair/analyze.ai" as repair_analysis
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
+import "h3_upscale_post.ai" as h3_upscale_post
 import "parameters.ai" as parameters
 import "face_swap.ai" as face_swap
 import "library.ai" as library
@@ -316,6 +317,30 @@ fn relayvsr_controls(session:ref<desk.Session>,relay:bool)->unit effects{alloc,n
   let _=desk.set_bool(session,"gen_seedvr2_sizebox","visible",not relay)
   let _=desk.set_bool(session,"gen_relayvsr_sizebox","visible",relay)
   let _=desk.set_bool(session,"gen_seedvr2_advanced","visible",not relay)
+  ()
+}
+
+// Restore / Upscale, method "H3 latent upscale": the upscaler, scale and chain controls replace the size and
+// quality controls; the sharpness tier shows for the 2D upscaler only.
+fn h3up_controls(session:ref<desk.Session>,active:bool,relay:bool,kind:u32)->unit effects{alloc,net,time}{
+  let _=desk.set_bool(session,"gen_h3up_box","visible",active)
+  let _=desk.set_bool(session,"gen_h3up_tier","visible",active and h3_upscale_post.has_tier(kind))
+  if active{
+    let _=desk.set_bool(session,"gen_seedvr2_sizebox","visible",false)
+    let _=desk.set_bool(session,"gen_relayvsr_sizebox","visible",false)
+    let _=desk.set_bool(session,"gen_seedvr2_advanced","visible",false)
+  }else{
+    let _=relayvsr_controls(session,relay)
+  }
+  ()
+}
+
+// Show a saved or remembered upscale choice in the controls.
+fn show_h3up(session:ref<desk.Session>,value:h3_upscale_post.Settings)->unit effects{alloc,net,time}{
+  let _=desk.set_number(session,"gen_h3up_kind","selected",cast.float(value.kind))
+  let _=desk.set_number(session,"gen_h3up_scale","selected",cast.float(value.scale))
+  let _=desk.set_number(session,"gen_h3up_tier","selected",cast.float(value.tier))
+  let _=desk.set_bool(session,"gen_h3up_chain","active",value.chain)
   ()
 }
 
@@ -2147,6 +2172,11 @@ pub fn main(args: view<str>) -> i32
   var seedvr2_memory:u32=0
   var seedvr2_fast:bool=false
   var relayvsr_active:bool=false
+  var h3up_active:bool=false
+  var h3up_kind:u32=0
+  var h3up_scale:u32=1
+  var h3up_tier:u32=0
+  var h3up_chain:bool=false
   var relayvsr_progress_file:string=string.new()
   var relayvsr_variant:u32=0
   var relayvsr_size:u32=0
@@ -2253,6 +2283,12 @@ pub fn main(args: view<str>) -> i32
         let _=desk.set_number(session,"qwen_image_steps","value",cast.float(qwen_image_steps))
         let _=desk.set_number(session,"qwen_edit_steps","value",cast.float(qwen_image_steps))
         layout_memory.restore(session)
+        let remembered_h3up=h3_upscale_post.remembered()
+        h3up_kind=remembered_h3up.kind
+        h3up_scale=remembered_h3up.scale
+        h3up_tier=remembered_h3up.tier
+        h3up_chain=remembered_h3up.chain
+        show_h3up(session,remembered_h3up)
         show_edit_model(session,qwen_edit_fibo,qwen_edit_fibo_int8,qwen_edit_h3image,qwen_edit_ph3image)
         edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
         show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
@@ -2899,6 +2935,25 @@ pub fn main(args: view<str>) -> i32
               err(message) => { let _ = desk.set_text(session, "status", message) },
               ok(value) => {
                 var restored_parameters: parameters.H3Parameters = value
+                match parameters.decode_upscale(str.view(pending_parameters)) {
+                  some(chosen) => {
+                    let shown = h3_upscale_post.settings(chosen.kind,chosen.scale,chosen.tier,chosen.chain,seedvr2_audio)
+                    h3up_kind = shown.kind
+                    h3up_scale = shown.scale
+                    h3up_tier = shown.tier
+                    h3up_chain = shown.chain
+                    seedvr2_enabled = true
+                    relayvsr_active = false
+                    h3up_active = true
+                    seedvr2_variant = 0
+                    let _ = desk.set_bool(session,"gen_seedvr2_enabled","active",true)
+                    let _ = desk.set_bool(session,"gen_seedvr2_fields","sensitive",true)
+                    let _ = desk.set_number(session,"gen_seedvr2_method","selected",4.0)
+                    show_h3up(session,shown)
+                    let _ = h3up_controls(session,true,false,h3up_kind)
+                  },
+                  none => {},
+                }
                 generate_loras = parameters.clone_loras(
                   struct.borrow(restored_parameters,field=loras))
                 selected_lora = 18446744073709551615
@@ -4730,10 +4785,11 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="gen_seedvr2_method"{
               let method:u32=cast.sat(desk.number(event,"value"))
-              relayvsr_active=method>=2
-              relayvsr_variant=if method>=3{1}else{0}
-              let _=relayvsr_controls(session,relayvsr_active)
-              seedvr2_variant=if relayvsr_active{0}else{method}
+              relayvsr_active=method==2 or method==3
+              h3up_active=method==4
+              relayvsr_variant=if method==3{1}else{0}
+              let _=h3up_controls(session,h3up_active,relayvsr_active,h3up_kind)
+              seedvr2_variant=if relayvsr_active or h3up_active{0}else{method}
               if seedvr2_variant==1{
                 match seedvr2_post.sources(1){
                   ok(_)=>{},
@@ -4750,6 +4806,16 @@ pub fn main(args: view<str>) -> i32
               seedvr2_size=cast.sat(desk.number(event,"value"))
               let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",
                 seedvr2_size==2)
+              continue
+            }
+            if id=="gen_h3up_kind" or id=="gen_h3up_scale" or id=="gen_h3up_tier" or id=="gen_h3up_chain"{
+              if id=="gen_h3up_kind"{h3up_kind=cast.sat(desk.number(event,"value"))}
+              if id=="gen_h3up_scale"{h3up_scale=cast.sat(desk.number(event,"value"))}
+              if id=="gen_h3up_tier"{h3up_tier=cast.sat(desk.number(event,"value"))}
+              if id=="gen_h3up_chain"{h3up_chain=desk.boolean(event,"value")}
+              let _=h3up_controls(session,h3up_active,relayvsr_active,h3up_kind)
+              match h3_upscale_post.remember(h3_upscale_post.settings(h3up_kind,h3up_scale,h3up_tier,
+                  h3up_chain,seedvr2_audio)){ok(_)=>{},err(message)=>{io.ewrite(text.concat(message,"\n"))},}
               continue
             }
             if id=="gen_relayvsr_size"{
@@ -7474,9 +7540,10 @@ pub fn main(args: view<str>) -> i32
               seedvr2_memory=0
               seedvr2_fast=false
               relayvsr_active=false
+              h3up_active=false
               relayvsr_variant=0
               relayvsr_size=0
-              let _=relayvsr_controls(session,false)
+              let _=h3up_controls(session,false,false,h3up_kind)
               let _=desk.set_number(session,"gen_relayvsr_size","selected",0.0)
               let _=desk.set_bool(session,"gen_seedvr2_fast","active",false)
               let _=desk.set_bool(session,"gen_seedvr2_enabled","active",false)
@@ -8855,7 +8922,11 @@ pub fn main(args: view<str>) -> i32
                     time.monotonic_ns()
                   } else { cast.sat(request.seed) }
                   struct.set(request, cast.sat(actual_seed), field=seed)
-                  running_parameters = match parameters.encode_h3(request,generate_loras) {
+                  let upscale_choice: option<parameters.UpscaleParams> = if seedvr2_enabled and seedvr2_run_after and h3up_active {
+                      option.some(parameters.UpscaleParams {kind:h3up_kind,scale:h3up_scale,tier:h3up_tier,
+                        chain:h3up_chain})
+                    } else { option.none() }
+                  running_parameters = match parameters.encode_h3_upscale(request,generate_loras,upscale_choice) {
                     ok(value) => value,
                     err(message) => { let _ = desk.set_text(session, "status", message)
                       continue },
@@ -9058,7 +9129,13 @@ pub fn main(args: view<str>) -> i32
                     seedvr2_seed_valid=true
                     let _=desk.set_text(session,"gen_seedvr2_seed",str.view(string.from_int(chosen)))
                   }
-                  if seedvr2_enabled and seedvr2_run_after and relayvsr_active {
+                  if seedvr2_enabled and seedvr2_run_after and h3up_active {
+                    match generation.enable_h3up(job,h3_upscale_post.settings(h3up_kind,h3up_scale,h3up_tier,
+                        h3up_chain,seedvr2_audio)){
+                      ok(_)=>{},err(message)=>{generation_status(session,str.view(message))
+                        continue},
+                    }
+                  } else if seedvr2_enabled and seedvr2_run_after and relayvsr_active {
                     let relay_settings=relayvsr_post.settings(relayvsr_variant,
                       relayvsr_size,seedvr2_audio,seedvr2_seed)
                     match generation.enable_relayvsr(job,relay_settings){

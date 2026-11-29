@@ -1,0 +1,263 @@
+// MM-Air adapter for the H3 latent upscaler choice and "upscale chain". This is the only MM-Air file that calls the
+// AIR upscaler APIs: the section marked AIR BRIDGE below holds every call into std.inference.h3.upscaler_select and
+// std.inference.h3.upscale_video, so a change of those APIs is a change of three small functions here.
+// The rest owns app settings, checkpoint lookup, audio carry and the sidecar spelling.
+module app.mm_air.h3_upscale_post
+import "runtime_config.ai" as runtime_config
+import "repair_runtime.ai" as repair_runtime
+import std.codec as codec
+import std.files as files
+import std.gpu as agpu
+import std.path as path
+import std.process as proc
+import std.text as text
+import std.inference.h3.media as h3_media
+import std.inference.h3.session as session
+import std.inference.h3.upscale_video as upscale_video
+import std.inference.h3.upscaler_select as upscaler_select
+
+// kind: 0 = 3D (h3_upscaler_lms_v0.1, today's), 1 = 3D v1, 2 = 2D v1, 3..6 = model-free resize
+// (nearest, bilinear, area, bicubic). scale: 0 = 1.5x, 1 = 2x. tier: 0..5 = the 2D sharpness tier 1..6.
+// chain: upscale as one windowed job with the finished seams carried, so joins stay closed.
+pub type Settings=struct {kind:u32,scale:u32,tier:u32,chain:bool,preserve_audio:bool}
+
+pub type Completed=struct {metadata:string,final_output:string}
+
+pub fn default_settings()->Settings effects {} {
+  Settings {kind:0,scale:1,tier:0,chain:false,preserve_audio:true}
+}
+
+pub fn settings(kind:u32,scale:u32,tier:u32,chain:bool,preserve_audio:bool)->Settings effects {} {
+  Settings {kind:if kind>6{0}else{kind},scale:if scale>1{1}else{scale},
+    tier:if tier>5{0}else{tier},chain:chain,preserve_audio:preserve_audio}
+}
+
+pub fn kind_name(kind:u32)->str effects {} {
+  if kind==0{"3D (default)"}else if kind==1{"3D v1"}else if kind==2{"2D v1"}
+  else if kind==3{"Resize nearest"}else if kind==4{"Resize bilinear"}
+  else if kind==5{"Resize area"}else{"Resize bicubic"}
+}
+
+pub fn model_free(kind:u32)->bool effects {} { kind>=3 }
+
+// Only the 2D network has the sharpness tier.
+pub fn has_tier(kind:u32)->bool effects {} { kind==2 }
+
+pub fn scale_factor(scale:u32)->f64 effects {} { if scale==0{1.5}else{2.0} }
+
+fn resize_name(kind:u32)->str effects {} {
+  if kind==3{"nearest"}else if kind==4{"bilinear"}else if kind==5{"area"}else{"bicubic"}
+}
+
+fn checkpoint_in(root:str,kind:u32)->string effects {alloc} {
+  if kind==0{return path.join(root,"h3_upscaler_lms_v0.1.safetensors")}
+  let folder:str=if kind==1{"minimax_h3_latent_upscaler_3d_conv_v1"}
+    else{"minimax_h3_latent_upscaler_2d_conv_v1"}
+  path.join(path.join(path.join(root,"upscalers"),folder),text.concat(folder,"_fp16.safetensors"))
+}
+
+fn has_file(filename:str)->bool effects {alloc,fs.meta} {
+  match files.is_file(filename){ok(found)=>found,err(_)=>false}
+}
+
+// The checkpoint of a latent kind: under MM_AIR_H3_UPSCALER_ROOT when set, else beside the H3 checkpoint root
+// (a sibling folder MiniMax-H3-AIR, then the roots themselves). `hint_a` and `hint_b` are the H3 checkpoint and
+// donor roots of the run.
+pub fn checkpoint(kind:u32,hint_a:str,hint_b:str)->result<string,string>
+    effects {alloc,env,fs.read,fs.meta} {
+  if model_free(kind){return result.ok(string.new())}
+  var roots:array<string> = []
+  match try runtime_config.value("MM_AIR_H3_UPSCALER_ROOT"){
+    some(value)=>{if str.len(str.view(value))>0{array.push(roots,value)}},none=>{},}
+  array.push(roots,path.join(path.dirname(hint_a),"MiniMax-H3-AIR"))
+  array.push(roots,string.copy(hint_a))
+  array.push(roots,string.copy(hint_b))
+  var at:u64=0
+  loop{if at>=array.len(roots){break}
+    let found=checkpoint_in(array.borrow(roots,at),kind)
+    if has_file(str.view(found)){return result.ok(found)}
+    at=at+1}
+  result.err(text.concat("The H3 upscaler checkpoint was not found (",text.concat(kind_name(kind),
+    "). Set MM_AIR_H3_UPSCALER_ROOT to the folder that holds it.")))
+}
+
+// ---- Remembered choice (the controls keep their last values between runs) ----
+fn stored(name:str)->u32 effects {alloc,env,fs.read,fs.meta} {
+  match runtime_config.value(name){
+    ok(found)=>match found{some(value)=>match text.parse_u64(str.view(value)){
+      some(number)=>cast.sat(number),none=>0},none=>0},
+    err(_)=>0}
+}
+
+pub fn remembered()->Settings effects {alloc,env,fs.read,fs.meta} {
+  settings(stored("MM_AIR_H3UP_KIND"),
+    if stored("MM_AIR_H3UP_SCALE_SET")==0{1}else{stored("MM_AIR_H3UP_SCALE")},
+    stored("MM_AIR_H3UP_TIER"),stored("MM_AIR_H3UP_CHAIN")==1,true)
+}
+
+pub fn remember(value:Settings)->result<string,string> effects {alloc,env,fs.read,fs.meta,fs.write} {
+  var names:array<string> = ["MM_AIR_H3UP_KIND","MM_AIR_H3UP_SCALE","MM_AIR_H3UP_SCALE_SET",
+    "MM_AIR_H3UP_TIER","MM_AIR_H3UP_CHAIN"]
+  var values:array<string> = [string.from_int(value.kind),string.from_int(value.scale),string.copy("1"),
+    string.from_int(value.tier),string.copy(if value.chain{"1"}else{"0"})]
+  runtime_config.save(names,values)
+}
+
+// ---- Sidecar ----
+pub fn sidecar_path(output:str)->string effects {alloc} {
+  text.concat(output,".h3upscale.json")
+}
+
+fn metadata(value:Settings,model_file:str,clips:u64,source:str,output:str)->result<string,string> effects {alloc} {
+  var writer=codec.writer()
+  codec.begin_object(writer)
+  codec.field_text(writer,"schema","mm-air.h3upscale.postprocess")
+  codec.field_u64(writer,"version",1)
+  codec.field_text(writer,"upscaler",kind_name(value.kind))
+  codec.field_u64(writer,"upscaler_kind",cast.wrap(value.kind))
+  codec.field_text(writer,"model_file",model_file)
+  codec.field_u64(writer,"sharpness_tier",if has_tier(value.kind){cast.wrap(value.tier)+1}else{0})
+  codec.field_f64(writer,"factor",scale_factor(value.scale))
+  codec.field_bool(writer,"chain",value.chain)
+  codec.field_u64(writer,"clips",clips)
+  codec.field_bool(writer,"preserve_audio",value.preserve_audio)
+  codec.field_text(writer,"source_generated_file",source)
+  codec.field_text(writer,"final_upscaled_file",output)
+  codec.end_object(writer)
+  match codec.finish(writer){ok(found)=>result.ok(found),
+    err(problem)=>result.err(codec.describe(problem))}
+}
+
+// ---- AIR BRIDGE: the only calls into the AIR upscaler modules ----
+// Assumed API (upscaler_select.ai and the chain entry of upscale_video.ai, written in parallel):
+//   upscaler_select.open(checkpoint:str)->result<Upscaler,string>        3D or 2D by the checkpoint's key layout
+//   upscaler_select.open_resize(mode:str)->result<Upscaler,string>       "nearest" | "bilinear" | "area" | "bicubic"
+//   upscaler_select.set_tier(upscaler:ref<Upscaler>,tier:u64)->unit      2D sharpness tier 1..6 (ignored by 3D)
+//   upscaler_select.close(upscaler:ref<Upscaler>)->unit
+//   upscale_video.run_selected(context,stream,sources,source,upscaler,factor,geometry,scratch,output)
+//   upscale_video.run_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,scratch,output)
+fn bridge_open(value:Settings,model_file:str)->result<upscaler_select.Upscaler,string>
+    effects {alloc,fs.read,fs.write,fs.meta,gpu} {
+  if model_free(value.kind){return upscaler_select.open_resize(resize_name(value.kind))}
+  var opened=try upscaler_select.open(model_file)
+  upscaler_select.set_tier(opened,cast.wrap(value.tier)+1)
+  result.ok(opened)
+}
+
+fn bridge_single(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,source:str,
+    upscaler:ref<upscaler_select.Upscaler>,factor:f64,geometry:h3_media.Geometry,scratch:str,output:str)
+    ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  upscale_video.run_selected(context,stream,sources,source,upscaler,factor,geometry,scratch,output)
+}
+
+fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,
+    clips:ref<array<string>>,upscaler:ref<upscaler_select.Upscaler>,factor:f64,window_frames:u64,
+    overlap_frames:u64,scratch:str,output:str)
+    ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  upscale_video.run_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,scratch,output)
+}
+// ---- end AIR BRIDGE ----
+
+fn check(arguments:array<string> own,message:str)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
+  match proc.check(arguments){ok(_)=>result.ok(()),err(_)=>result.err(string.copy(message))}
+}
+
+// The upscaled picture is silent; carry the source audio. One clip: its track is copied. Several clips: their tracks
+// are joined in order, so the sound stays continuous across the cuts.
+fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str)->result<unit,string>
+    effects {alloc,fs.meta,fs.read,fs.write,process} {
+  if array.len(clips)==1{
+    return check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",
+      string.copy(array.borrow(clips,0)),"-map","0:v:0","-map","1:a:0?","-c:v","copy","-c:a","copy","-shortest",
+      string.copy(output)],"FFmpeg could not carry the source audio onto the upscaled video")
+  }
+  var arguments:array<string> = ["ffmpeg","-nostdin","-v","error","-y"]
+  var graph=string.new()
+  var at:u64=0
+  loop{if at>=array.len(clips){break}
+    array.push(arguments,string.copy("-i"))
+    array.push(arguments,string.copy(array.borrow(clips,at)))
+    string.append(graph,text.concat("[",text.concat(str.view(string.from_int(at)),":a:0]")))
+    at=at+1}
+  string.append(graph,text.concat("concat=n=",text.concat(str.view(string.from_int(array.len(clips))),
+    ":v=0:a=1[a]")))
+  let joined=path.join(scratch,"joined-audio.m4a")
+  array.push(arguments,string.copy("-filter_complex"))
+  array.push(arguments,graph)
+  array.push(arguments,string.copy("-map"))
+  array.push(arguments,string.copy("[a]"))
+  array.push(arguments,string.copy("-c:a"))
+  array.push(arguments,string.copy("aac"))
+  array.push(arguments,string.copy("-b:a"))
+  array.push(arguments,string.copy("192k"))
+  array.push(arguments,string.copy(str.view(joined)))
+  try check(arguments,"FFmpeg could not join the clip audio tracks")
+  check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",string.copy(str.view(joined)),
+    "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","copy","-shortest",string.copy(output)],
+    "FFmpeg could not carry the joined audio onto the upscaled video")
+}
+
+fn strip_silent(silent:str,output:str)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
+  check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-map","0:v:0","-an","-c:v","copy",
+    string.copy(output)],"FFmpeg could not write the upscaled video")
+}
+
+// Upscale `clips` (one finished clip, a long joined video, or several continued clips in order) into `output`.
+// With `value.chain` (or more than one clip) the work runs as one windowed job through the chain entry, so the
+// windows carry into each other and the joins stay closed; otherwise the clip goes through the single-clip entry.
+// `window_frames` and `overlap_frames` are the job's rolling window (pixel frames, 0 = the AIR default).
+pub fn run(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<array<string>>,output:str,
+    work_root:str,value:Settings,window_frames:u64,overlap_frames:u64)->result<Completed,string>
+    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  if array.len(clips)==0{return result.err("Nothing to upscale")}
+  let model_file=try checkpoint(value.kind,hint_a,hint_b)
+  let first=array.borrow(clips,0)
+  let info=try repair_runtime.inspect(first,work_root)
+  // Generated H3 clips are 17n+5 frames; a duration probe can land one frame off, so snap to the grid.
+  if info.frames<5{return result.err("The clip is shorter than five frames")}
+  let grid:u64=5+17*((info.frames-5+8)/17)
+  let geometry=match h3_media.geometry(grid,info.width,info.height){
+    ok(found)=>found,err(problem)=>{var held=problem
+      return result.err(h3_media.error_message(held))},}
+  let scratch=path.join(work_root,text.concat("mm-air-h3up-",str.view(string.from_int(time.monotonic_ns()))))
+  match files.mkdirs(str.view(scratch)){ok(_)=>{},err(problem)=>{return result.err(string.copy(problem.message))}}
+  let silent=text.concat(output,".silent.mp4")
+  var context:GpuContext=match agpu.open(0){ok(found)=>found,err(problem)=>{
+    let _=files.remove(str.view(scratch))
+    return result.err(string.copy(problem.message))},}
+  var stream:GpuStream=match agpu.compute_stream(context){ok(found)=>found,err(problem)=>{
+    let _=agpu.close(context)
+    let _=files.remove(str.view(scratch))
+    return result.err(string.copy(problem.message))},}
+  var upscaler=match bridge_open(value,str.view(model_file)){ok(found)=>found,err(problem)=>{
+    let _=agpu.close_stream(stream)
+    let _=agpu.close(context)
+    let _=files.remove(str.view(scratch))
+    return result.err(problem)},}
+  let factor=scale_factor(value.scale)
+  let chained=value.chain or array.len(clips)>1
+  let done=if chained{
+    bridge_chain(context,stream,sources,clips,upscaler,factor,window_frames,overlap_frames,
+      str.view(scratch),str.view(silent))
+  }else{
+    bridge_single(context,stream,sources,first,upscaler,factor,geometry,str.view(scratch),str.view(silent))
+  }
+  upscaler_select.close(upscaler)
+  let _=agpu.close_stream(stream)
+  let _=agpu.close(context)
+  match done{ok(_)=>{},err(problem)=>{
+    let _=files.remove(str.view(silent))
+    let _=files.remove(str.view(scratch))
+    return result.err(problem)},}
+  let muxed=if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch))}
+    else{strip_silent(str.view(silent),output)}
+  let _=files.remove(str.view(silent))
+  let _=files.remove(str.view(scratch))
+  let _=try muxed
+  var encoded=try metadata(value,str.view(model_file),array.len(clips),first,output)
+  let sidecar=sidecar_path(output)
+  match files.write_atomic(str.view(sidecar),text.concat(str.view(sidecar),".tmp"),str.view(encoded)){
+    ok(_)=>{},err(problem)=>{
+      return result.err(text.concat("H3 upscale saved but its sidecar failed: ",problem.message))},}
+  result.ok(Completed {metadata:encoded,final_output:string.copy(output)})
+}
