@@ -1,0 +1,26 @@
+// Joins N finished takes with movie.stitch (no UI), so the audio join modes can be measured.
+// usage: movie-join-audio-stitch OUTPUT SCRATCH SECONDS CLIP1 CLIP2 ...
+// The mode comes from MM_AIR_MOVIE_AUDIO_JOIN (see movie_project.ai); every clip gets SECONDS.
+module app.mm_air.tests.movie_join_audio_stitch
+import "../movie_project.ai" as movie
+import std.text as text
+
+pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.read,fs.write,process,time,io.write}{
+  if view.len(args)<5{io.ewrite("usage: movie-join-audio-stitch OUTPUT SCRATCH SECONDS CLIP...\n")
+    return 2}
+  let seconds=match text.parse_f64(view.get(args,3)){some(value)=>value,none=>{return 2},}
+  var project=movie.create()
+  var index:u64=0
+  loop{if index+4>=view.len(args){break}
+    if index>0{movie.add_shot(project)}
+    movie.set_duration(project,index,seconds)
+    movie.record_take_at(project,index,view.get(args,index+4),42+index,true)
+    index=index+1}
+  match movie.stitch(project,view.get(args,1),view.get(args,2)){
+    ok(_)=>{io.write("joined\n")
+      0},
+    err(problem)=>{io.ewrite(problem)
+      io.ewrite("\n")
+      1},
+  }
+}

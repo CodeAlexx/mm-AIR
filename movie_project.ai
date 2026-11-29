@@ -11,6 +11,7 @@ import std.process as proc
 import std.text as text
 import std.system as system
 import std.inference.h3.request as h3
+import "movie_join_audio.ai" as join_timing
 
 pub type Take=struct{output:string,state:string,seed:u64}
 pub type Character=struct{id:u64,name:string,role:string,identity:string,image:string}
@@ -1012,8 +1013,156 @@ pub fn concat_entry(filename:str)->result<string,string> effects{alloc,env}{
   result.ok(text.concat("file '",text.concat(escaped,"'\n")))
 }
 
+// Audio join modes (see movie_join_audio.ai). Legacy keeps the original per-take AAC pipeline.
+// MM_AIR_MOVIE_AUDIO_JOIN = legacy (default) | continuous | softcut | soundtrack
+//   continuous  every take's audio is cut to its exact video length, the samples are joined as one
+//               PCM stream and encoded once: no gap, no encoder priming at the cuts, no drift
+//   softcut     the same plus a few-millisecond fade at both ends of every take (independent audio)
+//   soundtrack  one separate track runs under the whole movie (MM_AIR_MOVIE_SOUNDTRACK=file,
+//               optional MM_AIR_MOVIE_SOUNDTRACK_OFFSET=seconds into it); the takes' own audio is dropped
+// MM_AIR_MOVIE_FADE_MS (0-50, default 5) sets the fade length.
+pub type JoinAudio=struct{mode:u32,soundtrack:string,offset:f64,fade_ms:u64}
+
+pub fn join_audio(mode:u32,soundtrack:str,offset:f64,fade_ms:u64)->JoinAudio effects{alloc}{
+  JoinAudio{mode:mode,soundtrack:string.copy(soundtrack),offset:offset,fade_ms:fade_ms}
+}
+
+pub fn join_audio_from_env()->JoinAudio effects{alloc,env}{
+  var mode:u32=0
+  match env.get("MM_AIR_MOVIE_AUDIO_JOIN"){
+    some(name)=>{let found=join_timing.mode_from_name(name)
+      if found!=99{mode=found}},
+    none=>{},}
+  var soundtrack=string.new()
+  match env.get("MM_AIR_MOVIE_SOUNDTRACK"){some(value)=>{soundtrack=string.copy(value)},none=>{},}
+  var offset:f64=0.0
+  match env.get("MM_AIR_MOVIE_SOUNDTRACK_OFFSET"){
+    some(value)=>{match text.parse_f64(text.trim(value)){
+      some(found)=>{if found>0.0{offset=found}},none=>{},}},
+    none=>{},}
+  var fade:u64=5
+  match env.get("MM_AIR_MOVIE_FADE_MS"){
+    some(value)=>{match text.parse_u64(text.trim(value)){
+      some(found)=>{if found<=50{fade=found}},none=>{},}},
+    none=>{},}
+  JoinAudio{mode:mode,soundtrack:soundtrack,offset:offset,fade_ms:fade}
+}
+
+// Real audio samples in the first audio stream; 0 when there is none. An unreadable length
+// is taken as full length so a clip is never silenced by a probe problem.
+fn probe_audio_samples(source:str,root:str,rate:u64,fallback:u64)->u64
+    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+  let work=path.join(root,"probe")
+  var exit=proc.start(proc.plan(["ffprobe","-v","error","-select_streams","a:0","-show_entries",
+    "stream=duration","-of","default=noprint_wrappers=1:nokey=1",string.copy(source)],str.view(work)))
+  if not proc.finished(exit){return fallback}
+  var raw=match files.read_limited(proc.out_path(str.view(work)),128){
+    ok(value)=>value,err(_)=>{return fallback}}
+  let _=files.remove(proc.pid_path(str.view(work)))
+  let _=files.remove(proc.out_path(str.view(work)))
+  let _=files.remove(proc.err_path(str.view(work)))
+  let _=files.remove(proc.launch_path(str.view(work)))
+  match str.from_bytes(bytes.view(raw)){
+    some(value)=>{
+      let trimmed=text.trim(value)
+      if trimmed==""{return 0}
+      match text.parse_f64(trimmed){
+        some(seconds)=>join_timing.seconds_to_samples(seconds,rate),
+        none=>fallback}},
+    none=>fallback}
+}
+
+fn run_ffmpeg(arguments:array<string> own,message:str)->result<unit,string> effects{alloc,process}{
+  match proc.check(arguments){ok(_)=>result.ok(()),err(_)=>result.err(string.copy(message))}
+}
+
+// Joins the selected takes with the audio as one continuous PCM stream. Every take owns
+// round(frames*rate/fps) boundaries counted from the movie start, video is cut to exactly its
+// frame count, audio to exactly the matching sample count; the audio is encoded once.
+fn stitch_joined(project:ref<Project>,output:str,scratch_root:str,join:ref<JoinAudio>)->result<unit,string>
+    effects{alloc,env,fs.meta,fs.read,fs.write,process,time}{
+  var sources=selected_takes(project)
+  if array.len(sources)==0{return result.err("Select at least one finished take before stitching")}
+  let mode=join.mode
+  if mode==join_timing.mode_soundtrack() and str.len(str.view(struct.borrow(join,field=soundtrack)))==0{
+    return result.err("Set the soundtrack file before joining with a separate soundtrack")}
+  let rate:u64=48000
+  let fps:u64=24
+  let fade=join_timing.ms_to_samples(join.fade_ms,rate)
+  let root=path.join(scratch_root,text.concat("mm-air-movie-",str.view(
+    string.from_int(time.monotonic_ns()))))
+  match files.mkdirs(str.view(root)){ok(_)=>{},err(problem)=>{return result.err(string.copy(problem.message))}}
+  var video_listing=string.new()
+  var audio_listing=string.new()
+  var frames_before:u64=0
+  var i:u64=0
+  loop{if i >= array.len(sources){break}
+    let take=array.borrow(sources,i)
+    let duration=take.duration
+    if not math.is_finite(duration) or duration<=0.0{
+      return result.err("Movie export requires a positive finite duration for each selected shot")}
+    let frames=join_timing.frames_for_seconds(duration,fps,1)
+    let target=join_timing.clip_samples(frames_before,frames,fps,1,rate)
+    let label=str.view(string.from_int(i))
+    let video=path.join(str.view(root),text.concat("shot-",text.concat(label,".mp4")))
+    // tpad repeats the last picture if a take is a little short, so the count is exact.
+    try run_ffmpeg(["ffmpeg","-nostdin","-v","error","-y","-i",
+      string.copy(struct.borrow(take,field=output)),"-an","-vf",
+      "setpts=PTS-STARTPTS,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=2,scale=1344:768:force_original_aspect_ratio=decrease,pad=1344:768:(ow-iw)/2:(oh-ih)/2:black,setsar=1",
+      "-frames:v",string.from_int(frames),"-c:v","libx264","-preset","medium","-crf","17",
+      "-pix_fmt","yuv420p",string.copy(str.view(video))],
+      "Movie stitch failed while normalizing a selected take")
+    string.append(video_listing,try concat_entry(str.view(video)))
+    if mode!=join_timing.mode_soundtrack(){
+      let wav=path.join(str.view(root),text.concat("audio-",text.concat(label,".wav")))
+      let available=probe_audio_samples(struct.borrow(take,field=output),str.view(root),rate,target)
+      if available==0{
+        let _=try run_ffmpeg(["ffmpeg","-nostdin","-v","error","-y","-f","lavfi","-i",
+          "anullsrc=r=48000:cl=stereo","-af",
+          text.concat("atrim=end_sample=",str.view(string.from_int(target))),
+          "-c:a","pcm_s16le",string.copy(str.view(wav))],
+          "Movie stitch failed while making silence for a take without audio")
+      }else{
+        var plan=join_timing.plan_clip(target,available,fade,mode==join_timing.mode_soft_cut())
+        let _=try run_ffmpeg(["ffmpeg","-nostdin","-v","error","-y","-i",
+          string.copy(struct.borrow(take,field=output)),"-vn","-af",
+          join_timing.clip_filter(plan,rate),"-c:a","pcm_s16le","-ar","48000","-ac","2",
+          string.copy(str.view(wav))],
+          "Movie stitch failed while cutting the audio of a selected take")
+      }
+      string.append(audio_listing,try concat_entry(str.view(wav)))
+    }
+    frames_before=frames_before+frames
+    i=i+1
+  }
+  if mode==join_timing.mode_soundtrack(){
+    let total=join_timing.boundary_samples(frames_before,fps,1,rate)
+    let wav=path.join(str.view(root),"soundtrack.wav")
+    try run_ffmpeg(["ffmpeg","-nostdin","-v","error","-y","-ss",string.from_float(join.offset),"-i",
+      string.copy(struct.borrow(join,field=soundtrack)),"-vn","-af",
+      join_timing.soundtrack_filter(total,fade,rate),"-c:a","pcm_s16le","-ar","48000","-ac","2",
+      string.copy(str.view(wav))],
+      "Movie stitch failed while cutting the soundtrack")
+    string.append(audio_listing,try concat_entry(str.view(wav)))
+  }
+  let video_file=path.join(str.view(root),"video.txt")
+  let audio_file=path.join(str.view(root),"audio.txt")
+  match files.write_atomic(str.view(video_file),text.concat(str.view(video_file),".tmp"),str.view(video_listing)){
+    ok(_)=>{},err(problem)=>{return result.err(string.copy(problem.message))}}
+  match files.write_atomic(str.view(audio_file),text.concat(str.view(audio_file),".tmp"),str.view(audio_listing)){
+    ok(_)=>{},err(problem)=>{return result.err(string.copy(problem.message))}}
+  // Pictures are copied (already encoded once); sound is encoded here, once, from the joined PCM.
+  run_ffmpeg(["ffmpeg","-nostdin","-v","error","-y","-f","concat","-safe","0","-i",
+    string.copy(str.view(video_file)),"-f","concat","-safe","0","-i",string.copy(str.view(audio_file)),
+    "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","192k","-ar","48000","-ac","2",
+    "-movflags","+faststart",string.copy(output)],
+    "Movie stitch failed while assembling normalized takes")
+}
+
 pub fn stitch(project:ref<Project>,output:str,scratch_root:str)->result<unit,string>
-    effects{alloc,env,fs.meta,fs.write,process,time}{
+    effects{alloc,env,fs.meta,fs.read,fs.write,process,time}{
+  var join=join_audio_from_env()
+  if join.mode!=join_timing.mode_legacy(){return stitch_joined(project,output,scratch_root,join)}
   var sources=selected_takes(project)
   if array.len(sources)==0{return result.err("Select at least one finished take before stitching")}
   let root=path.join(scratch_root,text.concat("mm-air-movie-",str.view(

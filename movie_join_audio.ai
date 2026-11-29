@@ -1,0 +1,121 @@
+// Timing math for joining Movie Maker takes with one continuous audio track.
+// Pure integer arithmetic: no files, no processes, so every rule is testable on the CPU.
+//
+// The exported movie has a fixed frame rate (fps_num/fps_den) and audio sample rate. Each take
+// owns a whole number of video frames; its audio must own exactly the matching number of samples
+// so the cut falls on the same instant in picture and sound. When the frame length in samples is
+// not an integer (23.976 fps at 48000 Hz is 2002 samples), rounding each clip separately would
+// drift by up to half a sample per cut. Instead every cut sits at round(total_frames * rate /
+// fps) counted from the start of the movie, and a clip owns the difference of two such
+// boundaries, so the error never exceeds half a sample at any point of any movie.
+module app.mm_air.movie_join_audio
+
+import std.math as math
+import std.text as text
+
+pub fn mode_legacy()->u32 effects{}{0}
+pub fn mode_continuous()->u32 effects{}{1}
+pub fn mode_soft_cut()->u32 effects{}{2}
+pub fn mode_soundtrack()->u32 effects{}{3}
+
+// Unknown names return 99.
+pub fn mode_from_name(name:str)->u32 effects{alloc}{
+  let lower=text.lower_ascii(name)
+  let view=str.view(lower)
+  if view=="" or view=="legacy" or view=="off"{return 0}
+  if view=="continuous"{return 1}
+  if view=="softcut" or view=="soft-cut" or view=="soft_cut"{return 2}
+  if view=="soundtrack"{return 3}
+  99
+}
+
+// Number of video frames a take of this many seconds occupies, at least one.
+pub fn frames_for_seconds(seconds:f64,fps_num:u64,fps_den:u64)->u64 effects{}{
+  if not math.is_finite(seconds) or seconds<=0.0 or fps_num==0 or fps_den==0{return 1}
+  let frames:u64=cast.sat(math.round(seconds*cast.float(fps_num)/cast.float(fps_den)))
+  if frames<1{1}else{frames}
+}
+
+// Sample index of the cut after `frames` frames, rounded to the nearest sample (halves up).
+pub fn boundary_samples(frames:u64,fps_num:u64,fps_den:u64,rate:u64)->u64 effects{}{
+  if fps_num==0{return 0}
+  (frames*rate*fps_den+fps_num/2)/fps_num
+}
+
+// Samples owned by a clip of `frames` frames that starts after `frames_before` frames.
+pub fn clip_samples(frames_before:u64,frames:u64,fps_num:u64,fps_den:u64,rate:u64)->u64 effects{}{
+  let after=boundary_samples(frames_before+frames,fps_num,fps_den,rate)
+  let before=boundary_samples(frames_before,fps_num,fps_den,rate)
+  after-before
+}
+
+// Whole-sample count of a duration in seconds (for probed audio lengths).
+pub fn seconds_to_samples(seconds:f64,rate:u64)->u64 effects{}{
+  if not math.is_finite(seconds) or seconds<=0.0{return 0}
+  cast.sat(math.round(seconds*cast.float(rate)))
+}
+
+pub fn ms_to_samples(ms:u64,rate:u64)->u64 effects{}{ms*rate/1000}
+
+// What to do with one clip's own audio so it fills exactly `target` samples.
+//   keep           real samples used (the clip's audio cut at the video length)
+//   pad            silent samples appended when the clip's audio is shorter than its video
+//   fade_in        samples of fade-in at the clip start (0 = untouched)
+//   fade_out_start first sample of the fade-out, counted from the clip start
+//   fade_out       samples of fade-out at the end of the real audio (0 = untouched)
+pub type ClipAudio=struct{target:u64,keep:u64,pad:u64,fade_in:u64,fade_out_start:u64,fade_out:u64}
+
+// `soft` fades both ends of every clip (use when neighbouring audio is independent); otherwise a
+// fade is applied only where real audio stops short of the video and would end in a jump to silence.
+pub fn plan_clip(target:u64,available:u64,fade:u64,soft:bool)->ClipAudio effects{}{
+  let keep:u64=if available<target{available}else{target}
+  let pad:u64=target-keep
+  var ramp:u64=fade
+  if ramp*2>keep{ramp=keep/2}
+  let fade_in:u64=if soft{ramp}else{0}
+  let fade_out:u64=if soft or pad>0{ramp}else{0}
+  ClipAudio{target:target,keep:keep,pad:pad,fade_in:fade_in,
+    fade_out_start:keep-fade_out,fade_out:fade_out}
+}
+
+fn number(value:u64)->string effects{alloc}{string.from_int(value)}
+
+// ffmpeg audio filter turning one clip's decoded audio into exactly `target` stereo samples.
+pub fn clip_filter(plan:ref<ClipAudio>,rate:u64)->string effects{alloc}{
+  var filter=text.concat("aresample=",text.concat(str.view(number(rate)),
+    ":async=1:first_pts=0,aformat=channel_layouts=stereo,atrim=end_sample="))
+  string.append(filter,str.view(number(plan.keep)))
+  if plan.fade_in>0{
+    string.append(filter,",afade=t=in:ss=0:ns=")
+    string.append(filter,str.view(number(plan.fade_in)))}
+  if plan.fade_out>0{
+    string.append(filter,",afade=t=out:ss=")
+    string.append(filter,str.view(number(plan.fade_out_start)))
+    string.append(filter,":ns=")
+    string.append(filter,str.view(number(plan.fade_out)))}
+  string.append(filter,",apad=whole_len=")
+  string.append(filter,str.view(number(plan.target)))
+  string.append(filter,",atrim=end_sample=")
+  string.append(filter,str.view(number(plan.target)))
+  filter
+}
+
+// Filter for a separate soundtrack read from `offset` and cut to the whole movie length.
+pub fn soundtrack_filter(total:u64,fade:u64,rate:u64)->string effects{alloc}{
+  var filter=text.concat("aresample=",text.concat(str.view(number(rate)),
+    ":async=1:first_pts=0,aformat=channel_layouts=stereo,atrim=end_sample="))
+  string.append(filter,str.view(number(total)))
+  var ramp:u64=fade
+  if ramp*2>total{ramp=total/2}
+  if ramp>0{
+    string.append(filter,",afade=t=in:ss=0:ns=")
+    string.append(filter,str.view(number(ramp)))
+    string.append(filter,",areverse,afade=t=in:ss=0:ns=")
+    string.append(filter,str.view(number(ramp)))
+    string.append(filter,",areverse")}
+  string.append(filter,",apad=whole_len=")
+  string.append(filter,str.view(number(total)))
+  string.append(filter,",atrim=end_sample=")
+  string.append(filter,str.view(number(total)))
+  filter
+}

@@ -47,7 +47,7 @@ pub fn generating(ui:ref<w.Ui>,busy:bool)->unit effects{}{
 pub type ExportJob=struct{project:string,output:string,scratch:string}
 pub type ExportOutcome=struct{succeeded:bool,message:string,output:string}
 pub fn export_movie(job:ExportJob own)->ExportOutcome
-    effects{alloc,env,fs.meta,fs.write,process,time}{
+    effects{alloc,env,fs.meta,fs.read,fs.write,process,time}{
   var work=job
   var project=match movie.decode(string.copy(struct.borrow(work,field=project))){
     ok(value)=>value,err(problem)=>{return ExportOutcome{succeeded:false,message:problem,

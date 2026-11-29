@@ -1,0 +1,81 @@
+module app.mm_air.tests.movie_join_audio
+import "../movie_join_audio.ai" as join
+import std.text as text
+
+fn expect(ok:bool,what:str)->unit effects{io.write}{
+  if not ok{io.ewrite(what)
+    io.ewrite("\n")
+    panic "movie join audio check failed"}
+}
+
+pub fn main(args:view<str>)->i32 effects{alloc,io.write}{
+  // 24 fps at 48 kHz is 2000 samples a frame, exactly.
+  expect(join.clip_samples(0,24,24,1,48000)==48000,"one second at 24 fps")
+  expect(join.clip_samples(240,1,24,1,48000)==2000,"one frame at 24 fps")
+  // 23.976 fps: 2002 samples a frame, exactly.
+  expect(join.clip_samples(7,13,24000,1001,48000)==13*2002,"13 frames at 23.976 fps")
+  // 29.97 fps: 1601.6 samples a frame. The cumulative boundary keeps the error under one sample.
+  expect(join.boundary_samples(1000,30000,1001,48000)==1601600,"1000 frames at 29.97 fps")
+  expect(join.boundary_samples(1,30000,1001,48000)==1602,"first frame at 29.97 fps rounds up")
+  // Many odd-length clips: the sum of clip lengths equals the boundary after all frames, so no
+  // cumulative drift, while rounding each clip on its own would drift.
+  var before:u64=0
+  var total:u64=0
+  var naive:u64=0
+  var index:u64=0
+  loop{if index>=5000{break}
+    let frames:u64=1+(index*7)%5
+    total=total+join.clip_samples(before,frames,30000,1001,48000)
+    naive=naive+frames*1602
+    before=before+frames
+    index=index+1}
+  expect(total==join.boundary_samples(before,30000,1001,48000),"clip lengths sum to the boundary")
+  let ideal=before*48000*1001/30000
+  expect(total==ideal or total==ideal+1,"total within one sample of ideal")
+  io.write("29.97 fps, 5000 clips: exact sum ")
+  io.write(str.view(string.from_int(total)))
+  io.write(" samples, rounding every frame to 1602 would give ")
+  io.write(str.view(string.from_int(naive)))
+  io.write("\n")
+
+  expect(join.frames_for_seconds(5.0,24,1)==120,"5 s is 120 frames")
+  expect(join.frames_for_seconds(0.5,24,1)==12,"half second")
+  expect(join.frames_for_seconds(0.0,24,1)==1,"minimum one frame")
+  expect(join.frames_for_seconds(1.0,30000,1001)==30,"one second at 29.97 fps")
+
+  expect(join.mode_from_name("")==0 and join.mode_from_name("Legacy")==0,"legacy names")
+  expect(join.mode_from_name("continuous")==1,"continuous name")
+  expect(join.mode_from_name("SoftCut")==2,"soft cut name")
+  expect(join.mode_from_name("soundtrack")==3,"soundtrack name")
+  expect(join.mode_from_name("nonsense")==99,"unknown name")
+
+  // Clip plans. 5 ms at 48 kHz is 240 samples.
+  expect(join.ms_to_samples(5,48000)==240,"5 ms")
+  let exact=join.plan_clip(48000,48000,240,false)
+  expect(exact.keep==48000 and exact.pad==0 and exact.fade_in==0 and exact.fade_out==0,
+    "an exact clip stays untouched in continuous mode")
+  let longer=join.plan_clip(48000,50000,240,false)
+  expect(longer.keep==48000 and longer.pad==0 and longer.fade_out==0,"long audio is cut, not faded")
+  let shorter=join.plan_clip(48000,47000,240,false)
+  expect(shorter.keep==47000 and shorter.pad==1000 and shorter.fade_in==0
+    and shorter.fade_out==240 and shorter.fade_out_start==46760,"short audio fades into the silence")
+  let soft=join.plan_clip(48000,48000,240,true)
+  expect(soft.fade_in==240 and soft.fade_out==240 and soft.fade_out_start==47760,"soft cut fades both ends")
+  let tiny=join.plan_clip(100,100,240,true)
+  expect(tiny.fade_in==50 and tiny.fade_out==50,"fades shrink on very short clips")
+  let silent=join.plan_clip(48000,0,240,true)
+  expect(silent.keep==0 and silent.pad==48000 and silent.fade_in==0 and silent.fade_out==0,
+    "a clip without audio is pure silence")
+
+  expect(join.clip_filter(exact,48000)==
+    "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,atrim=end_sample=48000,apad=whole_len=48000,atrim=end_sample=48000",
+    "exact clip filter")
+  expect(join.clip_filter(soft,48000)==
+    "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,atrim=end_sample=48000,afade=t=in:ss=0:ns=240,afade=t=out:ss=47760:ns=240,apad=whole_len=48000,atrim=end_sample=48000",
+    "soft clip filter")
+  expect(join.soundtrack_filter(96000,240,48000)==
+    "aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,atrim=end_sample=96000,afade=t=in:ss=0:ns=240,areverse,afade=t=in:ss=0:ns=240,areverse,apad=whole_len=96000,atrim=end_sample=96000",
+    "soundtrack filter")
+  io.write("MM-Air movie join audio timing PASS\n")
+  0
+}

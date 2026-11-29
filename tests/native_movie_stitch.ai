@@ -5,7 +5,7 @@ import "../native_movie.ai" as movie_view
 import std.text as text
 import std.system as system
 
-pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.write,process,time,io.write}{
+pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.read,fs.write,process,time,io.write}{
   let quoted=match movie.concat_entry("C:/Alex's clips/take.mp4"){
     ok(v)=>v,err(_)=>{return 1},}
   if quoted!="file 'C:/Alex'\\''s clips/take.mp4'\n"{return 2}

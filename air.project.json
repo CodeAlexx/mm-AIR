@@ -156,6 +156,7 @@
       {"name": "native-clipboard", "entry": "tests/native_clipboard.ai"},
       {"name": "native-h3-worker", "entry": "tests/native_h3_worker.ai"},
       {"name": "native-krea-generate", "entry": "tests/native_krea_generate.ai"},
+      {"name": "movie-join-audio-stitch", "entry": "tests/movie_join_audio_stitch.ai"},
       {"name": "native-movie-stitch", "entry": "tests/native_movie_stitch.ai"},
       {"name": "sam31-subject-mask", "entry": "tests/sam31_subject_mask.ai"},
       {"name": "swap-part-audio", "entry": "tests/swap_part_audio.ai"},
@@ -165,6 +166,7 @@
     "test": [
       {"name": "mm-air-flux1-contract", "entry": "tests/flux1_contract.ai"},
       {"name": "movie-project", "entry": "tests/movie_project.ai"},
+      {"name": "movie-join-audio", "entry": "tests/movie_join_audio.ai"},
       {
         "name": "native-generate",
         "entry": "tests/native_generate.ai"
