@@ -1,0 +1,200 @@
+// Audio chopper file layer: decode a soundtrack, draw its waveform, write the segments as WAV files.
+// The grid arithmetic lives in audio_chop.ai; nothing here touches the GPU.
+module app.mm_air.audio_chop_io
+import "audio_chop.ai" as chop
+import std.audio as audio
+import std.draw as draw
+import std.files as files
+import std.geometry as geometry
+import std.image as image
+import std.math as math
+import std.ffmpeg as ffmpeg
+import std.path as path
+import std.text as text
+
+// Soundtracks are decoded to the rate and layout H3 reads (32 kHz stereo), so a saved segment is what the model hears.
+pub fn rate() -> u64 effects {} { 32000 }
+
+// Decode any audio or video file FFmpeg can read. `scratch` names a writable temporary WAV.
+pub fn load(source: str, scratch: str) -> result<audio.AudioBuffer, string> effects {alloc,fs.read,process} {
+  match ffmpeg.read_audio(source, scratch, 32000, 2) {
+    ok(value) => result.ok(value),
+    err(problem) => { var held: ffmpeg.Error = problem
+      result.err(ffmpeg.message(held)) },
+  }
+}
+
+fn channels(track: ref<audio.AudioBuffer>) -> u64 effects {} {
+  let count: u64 = cast.wrap(track.channels)
+  if count == 0 { 1 } else { count }
+}
+
+// Largest absolute sample over all channels in each of `columns` equal slices of the track.
+pub fn peaks(track: ref<audio.AudioBuffer>, columns: u64) -> array<f32> effects {alloc} {
+  var out: array<f32> = []
+  let frames: u64 = audio.num_frames(track)
+  let width: u64 = channels(track)
+  var column: u64 = 0
+  loop {
+    if column >= columns { break }
+    let from: u64 = column * frames / columns
+    var to: u64 = (column + 1) * frames / columns
+    if to <= from { to = from + 1 }
+    if to > frames { to = frames }
+    var peak: f32 = 0.0
+    var frame: u64 = from
+    loop {
+      if frame >= to { break }
+      var c: u64 = 0
+      loop {
+        if c >= width { break }
+        let raw: f32 = array.get(struct.borrow(track, field=samples), frame * width + c)
+        let value: f32 = if raw < 0.0 { 0.0 - raw } else { raw }
+        if value > peak { peak = value }
+        c = c + 1
+      }
+      frame = frame + 1
+    }
+    array.push(out, peak)
+    column = column + 1
+  }
+  out
+}
+
+// `length` sample frames starting at `start`, silence where the track has ended.
+pub fn slice(track: ref<audio.AudioBuffer>, start: u64, length: u64) -> audio.AudioBuffer effects {alloc} {
+  var out: audio.AudioBuffer = match audio.buffer(track.rate, track.channels) {
+    ok(value) => value,
+    err(_) => { panic "audio chop slice needs a positive rate and channel count" },
+  }
+  let frames: u64 = audio.num_frames(track)
+  let width: u64 = channels(track)
+  var frame: u64 = 0
+  loop {
+    if frame >= length { break }
+    var c: u64 = 0
+    loop {
+      if c >= width { break }
+      let at: u64 = start + frame
+      array.push(struct.borrow(out, field=samples),
+        if at < frames { array.get(struct.borrow(track, field=samples), at * width + c) } else { 0.0 })
+      c = c + 1
+    }
+    frame = frame + 1
+  }
+  out
+}
+
+pub fn segment_name(directory: str, stem: str, index: u64) -> string effects {alloc} {
+  var number: string = string.from_int(index + 1)
+  loop {
+    if str.len(str.view(number)) >= 3 { break }
+    number = text.concat("0", str.view(number))
+  }
+  path.join(directory, text.concat(stem, text.concat("-", text.concat(str.view(number), ".wav"))))
+}
+
+// Write one segment (padded with silence to its grid length) as a WAV file at `file`; the folder is created.
+pub fn write_segment(track: ref<audio.AudioBuffer>, plan: ref<chop.Plan>, index: u64, file: str)
+    -> result<unit, string> effects {alloc,fs.write} {
+  match files.mkdirs(path.dirname(file)) {
+    ok(_) => {},
+    err(problem) => { return result.err(string.copy(problem.message)) },
+  }
+  let sample_rate: u64 = cast.wrap(track.rate)
+  let from: u64 = chop.segment_sample_start(plan, index, sample_rate)
+  let to: u64 = chop.segment_sample_end(plan, index, sample_rate)
+  var piece: audio.AudioBuffer = slice(track, from, to - from)
+  match audio.write_wav(file, piece, 16) {
+    ok(_) => result.ok(()),
+    err(_) => result.err(text.concat("Cannot write ", file)),
+  }
+}
+
+// Write every segment of the plan to `directory` as DIRECTORY/STEM-001.wav ... (16-bit PCM at the track's rate).
+// The last segment is padded with silence to its full grid length. Returns the written paths in order.
+pub fn write_segments(track: ref<audio.AudioBuffer>, plan: ref<chop.Plan>, directory: str, stem: str)
+    -> result<array<string>, string> effects {alloc,fs.write} {
+  match files.mkdirs(directory) {
+    ok(_) => {},
+    err(problem) => { return result.err(string.copy(problem.message)) },
+  }
+  var names: array<string> = []
+  let sample_rate: u64 = cast.wrap(track.rate)
+  var i: u64 = 0
+  loop {
+    if i >= chop.count(plan) { break }
+    let from: u64 = chop.segment_sample_start(plan, i, sample_rate)
+    let to: u64 = chop.segment_sample_end(plan, i, sample_rate)
+    var piece: audio.AudioBuffer = slice(track, from, to - from)
+    let name: string = segment_name(directory, stem, i)
+    match audio.write_wav(str.view(name), piece, 16) {
+      ok(_) => {},
+      err(problem) => { return result.err(text.concat("Cannot write ", str.view(name))) },
+    }
+    array.push(names, name)
+    i = i + 1
+  }
+  result.ok(names)
+}
+
+// Waveform picture with the cuts drawn over it. `plan` may be empty. The picture covers `total_frames` of the track
+// across its full width; cut lines are accent coloured, the selected segment is tinted and the selected cut is bold.
+pub fn waveform_png(values: ref<array<f32>>, plan: ref<chop.Plan>, total_frames: u64, selected: u64,
+                    width: u32, height: u32) -> bytes effects {alloc} {
+  var surface: draw.Surface = match draw.surface(width, height) {
+    some(value) => value,
+    none => { panic "waveform surface" },
+  }
+  var canvas: draw.Canvas = draw.canvas(surface)
+  draw.clear(canvas, draw.rgb(24, 26, 30))
+  let w: f64 = cast.float(width)
+  let h: f64 = cast.float(height)
+  let middle: f64 = h / 2.0
+  let columns: u64 = array.len(values)
+  if total_frames > 0 {
+    var s: u64 = 0
+    loop {
+      if s >= chop.count(plan) { break }
+      if s == selected {
+        let x0: f64 = cast.float(chop.segment_start(plan, s)) / cast.float(total_frames) * w
+        let x1: f64 = cast.float(chop.segment_start(plan, s + 1)) / cast.float(total_frames) * w
+        match geometry.rect(x0, 0.0, x1 - x0, h) {
+          some(area) => { draw.fill_rect(canvas, area, draw.rgba_hex(0x3A6EA555)) },
+          none => {},
+        }
+      }
+      s = s + 1
+    }
+  }
+  var x: u64 = 0
+  loop {
+    if x >= cast.wrap(width) { break }
+    if columns > 0 {
+      let peak: f32 = array.get(values, x * columns / cast.wrap(width))
+      let half: f64 = math.min(cast.float(peak), 1.0) * middle
+      draw.line(canvas, geometry.vec2(cast.float(x) + 0.5, middle - half), geometry.vec2(cast.float(x) + 0.5, middle + half),
+        draw.rgb(120, 190, 150), 1.0)
+    }
+    x = x + 1
+  }
+  if total_frames > 0 {
+    var cut: u64 = 1
+    loop {
+      if cut >= chop.count(plan) { break }
+      let at: f64 = cast.float(chop.segment_start(plan, cut)) / cast.float(total_frames) * w
+      let thick: f64 = if cut == selected { 3.0 } else { 1.0 }
+      draw.line(canvas, geometry.vec2(at, 0.0), geometry.vec2(at, h), draw.rgb(240, 170, 60), thick)
+      cut = cut + 1
+    }
+  }
+  var done: draw.Surface = draw.finish(canvas)
+  image.encode_png(done)
+}
+
+pub fn write_png(file: str, data: bytes) -> result<unit, string> effects {alloc,fs.read,fs.write} {
+  match image.write_file(file, data) {
+    ok(_) => result.ok(()),
+    err(problem) => result.err(string.copy(problem.message)),
+  }
+}

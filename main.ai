@@ -36,6 +36,7 @@ import "video_swap.ai" as video_swap
 import "face_fix.ai" as face_fix
 import "people.ai" as people
 import "pick.ai" as pick
+import "chopper.ai" as chopper
 import "outpaint.ai" as outpaint
 import "outpaint_runtime.ai" as outpaint_runtime
 import "repair_runtime.ai" as repair_runtime
@@ -1723,12 +1724,14 @@ fn select_mode(session: ref<desk.Session>, mode: str) -> unit effects {alloc,net
   let _ = desk.set_bool(session, "nav_movie", "active", mode == "movie")
   let _ = desk.set_bool(session, "nav_control", "active", mode == "control")
   let _ = desk.set_bool(session, "nav_prompt", "active", mode == "prompt")
+  let _ = desk.set_bool(session, "nav_chop", "active", mode == "chop")
   let _ = desk.set_bool(session, "nav_settings", "active", mode == "settings")
   let title: str = if mode == "edit" { "Edit" }
     else if mode=="image_edit"{"Image Edit"}
     else if mode == "movie" { "Movie Maker" }
     else if mode == "control" { "H3 ControlNet" }
     else if mode == "prompt" { "Prompt Lab / Director" }
+    else if mode == "chop" { "Audio chopper" }
     else if mode == "settings" { "Settings" }
     else { "Generate" }
   let _ = desk.set_text(session, "active_mode", title)
@@ -2101,6 +2104,7 @@ pub fn main(args: view<str>) -> i32
       [] },
   }
   var current: array<library.Item> = []
+  var chop_state = chopper.create()
   var selected_visual: string = string.new()
   var selected_audio: string = string.new()
   var saved_parameters: string = string.new()
@@ -3671,6 +3675,40 @@ pub fn main(args: view<str>) -> i32
           let raw_id: string = desk.field(event, "id")
           let id: string = if text.ends_with(str.view(raw_id),"_view"){
             text.replace(str.view(raw_id),"_view","_buffer")}else{raw_id}
+          // ---- Audio chopper (chopper.ai): its own screen; "Use in Generate" hands one segment over.
+          if chopper.owns(str.view(id)) {
+            var reply = chopper.handle(session,chop_state,event,str.view(kind),str.view(id),str.view(output_directory))
+            if reply.use_clip {
+              if parameters.image_model(model_index) {
+                let _=desk.set_text(session,"chop_status","Pick an H3 video model in Generate first")
+              } else {
+                match library.prep_reference(str.view(struct.borrow(reply,field=path)),"") {
+                  ok(item) => {
+                    audio_references = []
+                    array.push(audio_references,item)
+                    selected_audio = string.new()
+                    model_index = h3.model_reference()
+                    task_index = h3.task_ref2va()
+                    seconds = cast.float(reply.frames) / 24.0
+                    let _ = desk.set_number(session,"gen_model","selected",cast.float(model_index))
+                    let _ = desk.set_number(session,"gen_task","selected",cast.float(task_index))
+                    let _ = desk.set_bool(session,"gen_pi_h3_controls","visible",
+                      pi_h3_available(model_index,character_sheet_mode,generation_mode))
+                    source_widgets(session, task_index)
+                    let _ = desk.set_number(session,"gen_duration","value",seconds)
+                    geometry_summary(session,width,height,seconds)
+                    show_items(session,safe,"gen_audio_refs",audio_references)
+                    reference_actions(session, true, "", array.len(audio_references))
+                    select_mode(session,"generate")
+                    let _ = desk.set_text(session,"status",text.concat("Audio chopper: segment of ",
+                      text.concat(str.view(string.from_int(reply.frames))," frames set as the Ref2VA audio and the duration")))
+                  },
+                  err(message) => { let _ = desk.set_text(session,"chop_status",message) },
+                }
+              }
+            }
+            continue
+          }
           // ---- Safe mode (Settings section and the Adult toggle on results)
           if id=="nav_settings" or id=="show_settings" {
             safe_mode.reload(safe)
@@ -4641,6 +4679,8 @@ pub fn main(args: view<str>) -> i32
             if id == "nav_control" { select_mode(session, "control")
               continue }
             if id == "nav_prompt" { select_mode(session, "prompt")
+              continue }
+            if id == "nav_chop" { select_mode(session, "chop")
               continue }
             if id == "nav_settings" { select_mode(session, "settings")
               continue }

@@ -1,0 +1,426 @@
+// Audio chopper screen: open a soundtrack, see its waveform, cut it on the model's frame grid, save the segments
+// or hand one to Generate as the audio of one clip. Grid arithmetic is audio_chop.ai, file work audio_chop_io.ai;
+// this file only connects them to the widgets (ids chop_*, in desktop.ui).
+module app.mm_air.chopper
+import "../AIR/toolkits/desktop/ui.ai" as desk
+import "audio_chop.ai" as chop
+import "audio_chop_io.ai" as chop_io
+import std.audio as audio
+import std.codec as codec
+import std.files as files
+import std.json as json
+import std.math as math
+import std.path as path
+import std.system as system
+import std.text as text
+
+pub type State = struct {
+  track: audio.AudioBuffer, loaded: bool, source: string, stem: string,
+  plan: chop.Plan, peaks: array<f32>, selected: u64,
+  grid: u64, mode: u64, fps: u64, amount: f64, unit: u64, stretch: bool,
+  folder: string, serial: u64, wave_file: string
+}
+
+fn empty_track() -> audio.AudioBuffer effects {alloc} {
+  match audio.buffer(32000, 2) {
+    ok(value) => value,
+    err(_) => { panic "chopper needs a stereo buffer" },
+  }
+}
+
+pub fn create() -> State effects {alloc} {
+  State { track: empty_track(), loaded: false, source: string.new(), stem: string.new(),
+    plan: chop.plan(chop.grid_h3(), 24, chop.max_k_for(chop.grid_h3(), 24 * chop.h3_audio_seconds())),
+    peaks: [], selected: 0, grid: 0, mode: 0, fps: 24, amount: 5.0, unit: 0, stretch: false,
+    folder: string.new(), serial: 0, wave_file: string.new() }
+}
+
+// What the caller does after an event: put `path` (one segment WAV of `frames` frames) into Generate.
+pub type Reply = struct { use_clip: bool, path: string, frames: u64 }
+
+fn nothing() -> Reply effects {alloc} { Reply { use_clip: false, path: string.new(), frames: 0 } }
+
+pub fn owns(id: str) -> bool effects {} { str.starts_with(id, "chop_") }
+
+fn say(session: ref<desk.Session>, message: str) -> unit effects {alloc,net,time} {
+  let _ = desk.set_text(session, "chop_status", message)
+  ()
+}
+
+fn total_frames(st: ref<State>) -> u64 effects {} {
+  let samples: u64 = audio.num_frames(struct.borrow(st, field=track))
+  let rate: u64 = cast.wrap(st.track.rate)
+  if rate == 0 { return 0 }
+  (samples * st.fps + rate / 2) / rate
+}
+
+// seconds with two decimals from a frame count
+fn seconds_text(frames: u64, fps: u64) -> string effects {alloc} {
+  let hundredths: u64 = (frames * 100 + fps / 2) / fps
+  var out: string = string.from_int(hundredths / 100)
+  string.append(out, ".")
+  let fraction: u64 = hundredths % 100
+  if fraction < 10 { string.append(out, "0") }
+  string.append(out, string.from_int(fraction))
+  out
+}
+
+fn grid_name(grid: u64) -> str effects {} { if grid == 0 { "17k+5" } else { "8k+1" } }
+
+fn fresh_plan(st: ref<State>) -> unit effects {alloc} {
+  let cap: u64 = if st.grid == 0 { chop.max_k_for(0, st.fps * chop.h3_audio_seconds()) } else { 0 }
+  let _ = ref.swap(struct.borrow(st, field=plan), chop.plan(st.grid, st.fps, cap))
+  ()
+}
+
+// Cut the whole soundtrack by the split controls (seconds, frames or parts).
+fn apply_split(st: ref<State>) -> unit effects {alloc} {
+  fresh_plan(st)
+  let total: u64 = total_frames(st)
+  if not st.loaded or total == 0 { return () }
+  if st.unit == 2 {
+    chop.split_count(struct.borrow(st, field=plan), total, cast.sat(math.round(st.amount)), st.mode)
+  } else {
+    let per: u64 = if st.unit == 0 { chop.frames_from_seconds(st.amount, st.fps) } else { cast.sat(math.round(st.amount)) }
+    chop.split_every(struct.borrow(st, field=plan), total, per, st.mode)
+  }
+  struct.set(st, 0, field=selected)
+}
+
+fn segment_label(st: ref<State>, index: u64) -> string effects {alloc} {
+  let plan: ref<chop.Plan> = struct.borrow(st, field=plan)
+  let frames: u64 = chop.segment_frames(plan, index)
+  let start: u64 = chop.segment_start(plan, index)
+  var out: string = string.from_int(index + 1)
+  string.append(out, " · ")
+  string.append(out, string.from_int(frames))
+  string.append(out, " frames · ")
+  string.append(out, str.view(seconds_text(frames, st.fps)))
+  string.append(out, " s · from ")
+  string.append(out, str.view(seconds_text(start, st.fps)))
+  string.append(out, " s")
+  out
+}
+
+fn show_segments(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,net,time} {
+  var command = desk.command("items", "chop_segments")
+  codec.key(command, "items")
+  codec.begin_array(command)
+  var i: u64 = 0
+  loop {
+    if i >= chop.count(struct.borrow(st, field=plan)) { break }
+    codec.begin_object(command)
+    codec.field_text(command, "key", string.from_int(i))
+    codec.field_text(command, "label", segment_label(st, i))
+    codec.end_object(command)
+    i = i + 1
+  }
+  codec.end_array(command)
+  let _ = desk.submit(session, command)
+  ()
+}
+
+fn show_waveform(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,env,fs.read,fs.write,net,time} {
+  if not st.loaded {
+    let _ = desk.picture(session, "chop_wave_picture", "")
+    return ()
+  }
+  let png: bytes = chop_io.waveform_png(struct.borrow(st, field=peaks), struct.borrow(st, field=plan),
+    chop.total_frames(struct.borrow(st, field=plan)), st.selected, 1200, 180)
+  struct.set(st, st.serial + 1, field=serial)
+  let file: string = path.join(system.temp_directory(), text.concat("mm-air-chop-wave-",
+    text.concat(str.view(string.from_int(st.serial)), ".png")))
+  match chop_io.write_png(str.view(file), png) {
+    ok(_) => {
+      let _ = desk.picture(session, "chop_wave_picture", str.view(file))
+      if str.len(str.view(st.wave_file)) != 0 { let _ = files.remove(str.view(st.wave_file)) }
+      let _ = ref.swap(struct.borrow(st, field=wave_file), file)
+    },
+    err(problem) => { say(session, str.view(problem)) },
+  }
+  ()
+}
+
+fn show_selected(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,net,time} {
+  let plan: ref<chop.Plan> = struct.borrow(st, field=plan)
+  if chop.count(plan) == 0 {
+    let _ = desk.set_text(session, "chop_info", "No segments yet. Open a soundtrack, then Split.")
+    let _ = desk.set_bool(session, "chop_segment_box", "sensitive", false)
+    return ()
+  }
+  let _ = desk.set_bool(session, "chop_segment_box", "sensitive", true)
+  let frames: u64 = chop.segment_frames(plan, st.selected)
+  let start: u64 = chop.segment_start(plan, st.selected)
+  let lower: u64 = chop.min_frames(st.grid)
+  let _ = desk.set_number(session, "chop_frames_adjustment", "lower", cast.float(lower))
+  let _ = desk.set_number(session, "chop_frames_adjustment", "step-increment", cast.float(chop.step(st.grid)))
+  let _ = desk.set_number(session, "chop_frames", "value", cast.float(frames))
+  var info: string = text.concat("Segment ", str.view(string.from_int(st.selected + 1)))
+  string.append(info, " of ")
+  string.append(info, string.from_int(chop.count(plan)))
+  string.append(info, " · frames ")
+  string.append(info, string.from_int(start))
+  string.append(info, "–")
+  string.append(info, string.from_int(start + frames))
+  string.append(info, " · ")
+  string.append(info, string.from_int(frames))
+  string.append(info, " frames = ")
+  string.append(info, grid_name(st.grid))
+  string.append(info, " · ")
+  string.append(info, str.view(seconds_text(frames, st.fps)))
+  string.append(info, " s · ")
+  string.append(info, string.from_int(chop.segment_sample_end(plan, st.selected, 32000) -
+    chop.segment_sample_start(plan, st.selected, 32000)))
+  string.append(info, " samples at 32 kHz")
+  let other: u64 = if st.grid == 0 { chop.grid_ltx() } else { chop.grid_h3() }
+  string.append(info, "\nNearest ")
+  string.append(info, grid_name(other))
+  string.append(info, " clip at this length: ")
+  string.append(info, string.from_int(chop.snap_frames(other, frames, chop.mode_nearest(), 0)))
+  string.append(info, " frames")
+  let _ = desk.set_text(session, "chop_info", str.view(info))
+  ()
+}
+
+fn refresh(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,env,fs.read,fs.write,net,time} {
+  if st.selected >= chop.count(struct.borrow(st, field=plan)) and chop.count(struct.borrow(st, field=plan)) != 0 {
+    struct.set(st, chop.count(struct.borrow(st, field=plan)) - 1, field=selected)
+  }
+  show_waveform(session, st)
+  show_segments(session, st)
+  show_selected(session, st)
+  let _ = desk.select(session, "chop_segments", string.from_int(st.selected))
+  let _ = desk.crop(session, "chop_wave", true)
+  ()
+}
+
+fn load_track(session: ref<desk.Session>, st: ref<State>, source: str)
+    -> unit effects {alloc,env,fs.read,fs.write,net,process,time} {
+  say(session, "Decoding the soundtrack…")
+  let scratch: string = path.join(system.temp_directory(), text.concat("mm-air-chop-decode-",
+    text.concat(str.view(string.from_int(time.monotonic_ns())), ".wav")))
+  match chop_io.load(source, str.view(scratch)) {
+    ok(buffer) => {
+      let _ = files.remove(str.view(scratch))
+      let _ = ref.swap(struct.borrow(st, field=track), buffer)
+      struct.set(st, true, field=loaded)
+      let _ = ref.swap(struct.borrow(st, field=source), string.copy(source))
+      let base: string = path.stem(source)
+      let _ = ref.swap(struct.borrow(st, field=stem), base)
+      let _ = ref.swap(struct.borrow(st, field=peaks), chop_io.peaks(struct.borrow(st, field=track), 1200))
+      apply_split(st)
+      var message: string = text.concat("Loaded ", path.basename(source))
+      string.append(message, " · ")
+      string.append(message, string.from_int(total_frames(st)))
+      string.append(message, " frames at ")
+      string.append(message, string.from_int(st.fps))
+      string.append(message, " fps · drag from a cut line to move it")
+      say(session, str.view(message))
+      let _ = desk.set_text(session, "chop_source", path.basename(source))
+      refresh(session, st)
+    },
+    err(problem) => {
+      let _ = files.remove(str.view(scratch))
+      say(session, str.view(problem))
+    },
+  }
+  ()
+}
+
+fn selected_file(st: ref<State>, root: str) -> string effects {alloc,env,fs.meta,fs.read} {
+  let base: string = if str.len(root) != 0 and str.starts_with(root, "/") { string.copy(root) }
+    else { match files.cwd() { ok(here) => path.join(str.view(here), root), err(_) => string.copy(root), } }
+  let folder: string = path.join(str.view(path.join(str.view(base), "audio-chop")), str.view(st.stem))
+  chop_io.segment_name(str.view(folder), str.view(st.stem), st.selected)
+}
+
+fn use_selected(session: ref<desk.Session>, st: ref<State>, root: str)
+    -> Reply effects {alloc,env,fs.meta,fs.read,fs.write,net,time} {
+  if not st.loaded or chop.count(struct.borrow(st, field=plan)) == 0 {
+    say(session, "Open a soundtrack and split it first")
+    return nothing()
+  }
+  if st.grid != 0 {
+    say(session, "Generate takes H3 clips: switch the grid to 17k+5 to use a segment there")
+    return nothing()
+  }
+  let file: string = selected_file(st, root)
+  match chop_io.write_segment(struct.borrow(st, field=track), struct.borrow(st, field=plan), st.selected, str.view(file)) {
+    ok(_) => {
+      let frames: u64 = chop.segment_frames(struct.borrow(st, field=plan), st.selected)
+      Reply { use_clip: true, path: file, frames: frames }
+    },
+    err(problem) => {
+      say(session, str.view(problem))
+      nothing()
+    },
+  }
+}
+
+// Frame position (normalized across the waveform) to a frame index of the covered span.
+fn frame_at(st: ref<State>, fraction: f64) -> u64 effects {} {
+  let span: u64 = chop.total_frames(struct.borrow(st, field=plan))
+  var clamped: f64 = fraction
+  if clamped < 0.0 { clamped = 0.0 }
+  if clamped > 1.0 { clamped = 1.0 }
+  cast.sat(math.round(clamped * cast.float(span)))
+}
+
+fn gap(a: u64, b: u64) -> u64 effects {} { if a > b { a - b } else { b - a } }
+
+fn edit_result(session: ref<desk.Session>, st: ref<State>, outcome: result<unit, string> own, done: str)
+    -> unit effects {alloc,env,fs.read,fs.write,net,time} {
+  match outcome {
+    ok(_) => {
+      say(session, done)
+      refresh(session, st)
+    },
+    err(problem) => { say(session, str.view(problem)) },
+  }
+  ()
+}
+
+fn drag_cut(session: ref<desk.Session>, st: ref<State>, event: ref<json.Document>)
+    -> unit effects {alloc,env,fs.read,fs.write,net,time} {
+  let cuts: u64 = chop.count(struct.borrow(st, field=plan))
+  if cuts == 0 { return () }
+  let left: f64 = desk.number(event, "x")
+  let right: f64 = left + desk.number(event, "width")
+  let from: u64 = frame_at(st, left)
+  let to: u64 = frame_at(st, right)
+  if right - left < 0.006 {
+    let hit: u64 = chop.segment_at(struct.borrow(st, field=plan), from)
+    struct.set(st, hit, field=selected)
+    refresh(session, st)
+    return ()
+  }
+  let near_left: u64 = chop.nearest_cut(struct.borrow(st, field=plan), from)
+  let near_right: u64 = chop.nearest_cut(struct.borrow(st, field=plan), to)
+  if near_left == 0 or near_right == 0 {
+    say(session, "There is no cut to drag: split the soundtrack into at least two segments")
+    return ()
+  }
+  let gap_left: u64 = gap(chop.segment_start(struct.borrow(st, field=plan), near_left), from)
+  let gap_right: u64 = gap(chop.segment_start(struct.borrow(st, field=plan), near_right), to)
+  let reach: u64 = chop.total_frames(struct.borrow(st, field=plan)) / 25 + 1
+  let total: u64 = total_frames(st)
+  let stretch: bool = st.stretch
+  let mode: u64 = st.mode
+  if gap_left <= gap_right and gap_left <= reach {
+    struct.set(st, near_left, field=selected)
+    edit_result(session, st, chop.move_cut(struct.borrow(st, field=plan), near_left, to, stretch, total, mode),
+      "Cut moved")
+  } else if gap_right <= reach {
+    struct.set(st, near_right, field=selected)
+    edit_result(session, st, chop.move_cut(struct.borrow(st, field=plan), near_right, from, stretch, total, mode),
+      "Cut moved")
+  } else {
+    say(session, "Start the drag on a cut line (an orange line)")
+    let _ = desk.crop(session, "chop_wave", true)
+  }
+  ()
+}
+
+pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Document>, kind: str, id: str,
+               output_root: str) -> Reply effects {alloc,env,fs.meta,fs.read,fs.write,net,process,time} {
+  if kind == "dialog" {
+    if desk.boolean(event, "cancelled") { return nothing() }
+    let chosen: string = desk.field(event, "value")
+    if id == "chop_open" and str.len(str.view(chosen)) != 0 { load_track(session, st, str.view(chosen)) }
+    if id == "chop_save" and str.len(str.view(chosen)) != 0 {
+      let _ = ref.swap(struct.borrow(st, field=folder), string.copy(str.view(chosen)))
+      match chop_io.write_segments(struct.borrow(st, field=track), struct.borrow(st, field=plan), str.view(chosen),
+          str.view(st.stem)) {
+        ok(names) => {
+          var message: string = string.from_int(array.len(names))
+          string.append(message, " segments saved to ")
+          string.append(message, str.view(chosen))
+          say(session, str.view(message))
+        },
+        err(problem) => { say(session, str.view(problem)) },
+      }
+    }
+    return nothing()
+  }
+  if kind == "crop" and id == "chop_wave" {
+    drag_cut(session, st, event)
+    return nothing()
+  }
+  if kind == "select" and id == "chop_segments" {
+    match text.parse_u64(str.view(desk.field(event, "value"))) {
+      some(index) => {
+        if index < chop.count(struct.borrow(st, field=plan)) {
+          struct.set(st, index, field=selected)
+          show_waveform(session, st)
+          show_selected(session, st)
+        }
+      },
+      none => {},
+    }
+    return nothing()
+  }
+  if kind == "change" {
+    if id == "chop_grid" {
+      struct.set(st, cast.sat(desk.number(event, "value")), field=grid)
+      if st.loaded { apply_split(st)
+        refresh(session, st) } else { fresh_plan(st) }
+    }
+    if id == "chop_round" { struct.set(st, cast.sat(desk.number(event, "value")), field=mode) }
+    if id == "chop_fps" {
+      let fps: u64 = cast.sat(math.round(desk.number(event, "value")))
+      if fps >= 1 and fps != st.fps {
+        struct.set(st, fps, field=fps)
+        if st.loaded { apply_split(st)
+          refresh(session, st) } else { fresh_plan(st) }
+      }
+    }
+    if id == "chop_split_amount" { struct.set(st, desk.number(event, "value"), field=amount) }
+    if id == "chop_split_unit" { struct.set(st, cast.sat(desk.number(event, "value")), field=unit) }
+    if id == "chop_stretch" { struct.set(st, desk.boolean(event, "value"), field=stretch) }
+    if id == "chop_frames" and st.loaded and chop.count(struct.borrow(st, field=plan)) != 0 {
+      let typed: u64 = cast.sat(math.round(desk.number(event, "value")))
+      if typed != chop.segment_frames(struct.borrow(st, field=plan), st.selected) {
+        let total: u64 = total_frames(st)
+        let at: u64 = st.selected
+        let mode: u64 = st.mode
+        edit_result(session, st, chop.set_segment_frames(struct.borrow(st, field=plan), at, typed, total, mode),
+          "Segment length set; later cuts moved")
+      }
+    }
+    return nothing()
+  }
+  if kind != "action" { return nothing() }
+  if id == "chop_open" {
+    let folder: string = if str.len(str.view(st.source)) != 0 { path.dirname(str.view(st.source)) } else { string.new() }
+    let _ = desk.dialog(session, "chop_open", "open", "Open a soundtrack · audio or video with sound", "", str.view(folder))
+  } else if id == "chop_split_go" {
+    if not st.loaded { say(session, "Open a soundtrack first") } else {
+      apply_split(st)
+      say(session, "Split on the frame grid")
+      refresh(session, st)
+    }
+  } else if id == "chop_shorter" or id == "chop_longer" {
+    if st.loaded and chop.count(struct.borrow(st, field=plan)) != 0 {
+      let total: u64 = total_frames(st)
+      let at: u64 = st.selected
+      let mode: u64 = st.mode
+      let delta: i64 = if id == "chop_shorter" { 0 - 1 } else { 1 }
+      edit_result(session, st, chop.step_segment(struct.borrow(st, field=plan), at, delta, total, mode),
+        "Segment length changed; later cuts moved")
+    }
+  } else if id == "chop_save" {
+    if not st.loaded or chop.count(struct.borrow(st, field=plan)) == 0 { say(session, "Nothing to save yet") } else {
+      let _ = desk.dialog(session, "chop_save", "folder", "Save the segments to a folder", "", str.view(st.folder))
+    }
+  } else if id == "chop_use" {
+    return use_selected(session, st, output_root)
+  } else if id == "chop_use_next" {
+    if st.loaded and st.selected + 1 < chop.count(struct.borrow(st, field=plan)) {
+      struct.set(st, st.selected + 1, field=selected)
+      refresh(session, st)
+      return use_selected(session, st, output_root)
+    }
+    say(session, "That was the last segment")
+  }
+  nothing()
+}

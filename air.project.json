@@ -167,6 +167,7 @@
       {"name": "mm-air-flux1-contract", "entry": "tests/flux1_contract.ai"},
       {"name": "movie-project", "entry": "tests/movie_project.ai"},
       {"name": "movie-join-audio", "entry": "tests/movie_join_audio.ai"},
+      {"name": "audio-chop", "entry": "tests/audio_chop.ai"},
       {
         "name": "native-generate",
         "entry": "tests/native_generate.ai"
@@ -279,6 +280,9 @@
     "safe_mode.ai",
     "parameters.ai",
     "native_generate.ai",
+    "audio_chop.ai",
+    "audio_chop_io.ai",
+    "chopper.ai",
     "native_movie.ai",
     "native_krea.ai",
     "native_flux1.ai",

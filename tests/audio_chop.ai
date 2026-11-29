@@ -1,0 +1,197 @@
+// CPU checks of the audio chopper arithmetic (audio_chop.ai) and its file layer (audio_chop_io.ai).
+module app.mm_air.tests.audio_chop
+import "../audio_chop.ai" as chop
+import "../audio_chop_io.ai" as chop_io
+import std.audio as audio
+import std.math as math
+import std.system as system
+import std.path as path
+import std.text as text
+
+fn expect(ok: bool, message: str) -> unit effects {alloc,io.write} {
+  if not ok {
+    io.ewrite(text.concat("FAIL ", text.concat(message, "\n")))
+    panic "audio chop check failed"
+  }
+}
+
+fn ks_text(value: ref<chop.Plan>) -> string effects {alloc} {
+  var out: string = string.new()
+  var i: u64 = 0
+  loop {
+    if i >= chop.count(value) { break }
+    out = text.concat(out, text.concat(if i == 0 { "" } else { "," }, str.view(string.from_int(chop.segment_frames(value, i)))))
+    i = i + 1
+  }
+  out
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,io.write,process,time} {
+  // grid sizes
+  expect(chop.frames_for(chop.grid_h3(), 0) == 5, "h3 k=0")
+  expect(chop.frames_for(chop.grid_h3(), 1) == 22, "h3 k=1")
+  expect(chop.frames_for(chop.grid_h3(), 7) == 124, "h3 k=7 is the 5 s clip")
+  expect(chop.min_frames(chop.grid_h3()) == 22, "h3 minimum is 22 frames")
+  expect(chop.frames_for(chop.grid_ltx(), 12) == 97, "ltx k=12")
+  expect(chop.min_frames(chop.grid_ltx()) == 9, "ltx minimum")
+
+  // k from duration: 5 s at 24 fps is 120 frames; (120-5)/17 = 6.76 -> k 7 nearest/up, 6 down
+  let f120: u64 = chop.frames_from_seconds(5.0, 24)
+  expect(f120 == 120, "5 s is 120 frames")
+  expect(chop.k_from_frames(0, f120, chop.mode_nearest(), 0) == 7, "nearest 120")
+  expect(chop.k_from_frames(0, f120, chop.mode_down(), 0) == 6, "down 120")
+  expect(chop.k_from_frames(0, f120, chop.mode_up(), 0) == 7, "up 120")
+  // exact grid sizes are fixed points in every mode
+  expect(chop.k_from_frames(0, 124, chop.mode_down(), 0) == 7, "down keeps 124")
+  expect(chop.k_from_frames(0, 124, chop.mode_up(), 0) == 7, "up keeps 124")
+  // ties: 13.5 frames over base 5 -> d=8.5 steps of 17 never ties on integers; use d=17/2 style: frames 5+17k+8 -> d%17=8 rounds down, 9 up
+  expect(chop.k_from_frames(0, 5 + 17 + 8, chop.mode_nearest(), 0) == 1, "nearest rounds down at 8")
+  expect(chop.k_from_frames(0, 5 + 17 + 9, chop.mode_nearest(), 0) == 2, "nearest rounds up at 9")
+  // minimum length: anything shorter than 22 frames becomes k=1
+  expect(chop.k_from_frames(0, 3, chop.mode_down(), 0) == 1, "tiny clamps to 22")
+  expect(chop.k_from_frames(0, 0, chop.mode_nearest(), 0) == 1, "zero clamps to 22")
+  expect(chop.k_from_frames(0, 21, chop.mode_down(), 0) == 1, "21 frames down clamps to 22")
+  expect(chop.snap_frames(0, 30, chop.mode_down(), 0) == 22, "snap 30 down")
+  // maximum from the 15 s reference soundtrack: 360 frames -> k 20 = 345
+  let cap: u64 = chop.max_k_for(0, 360)
+  expect(cap == 20, "max k for 15 s")
+  expect(chop.k_from_frames(0, 1000, chop.mode_nearest(), cap) == 20, "capped at max k")
+  expect(chop.frames_for(0, cap) == 345, "longest clip is 345 frames")
+  // ltx grid
+  expect(chop.k_from_frames(1, 120, chop.mode_nearest(), 0) == 15, "ltx 120 -> 121 frames")
+  expect(chop.snap_frames(1, 120, chop.mode_down(), 0) == 113, "ltx down 113")
+  expect(chop.frames_from_seconds(0.0 - 1.0, 24) == 0, "negative seconds")
+
+  // sample math: 32 kHz, 24 fps, 124 frames = 165333.33 samples -> 165333
+  expect(chop.sample_at(124, 32000, 24) == 165333, "sample boundary rounds")
+  expect(chop.sample_at(24, 32000, 24) == 32000, "one second")
+
+  // split every 5 s (120 frames -> 124) over a 20 s track (480 frames): the last clip rounds up to cover the rest
+  var plan: chop.Plan = chop.plan(0, 24, 20)
+  chop.split_every(plan, 480, 120, chop.mode_nearest())
+  expect(ks_text(plan) == "124,124,124,124", "split every 5 s")
+  // a leftover too short to stand alone folds into the last clip when that still fits (500 frames: 128 left -> 141)
+  chop.split_every(plan, 500, 120, chop.mode_nearest())
+  expect(ks_text(plan) == "124,124,124,141", "tail folds into the last clip")
+  // ... and becomes its own minimum clip when the fold would exceed the longest clip (max k 7)
+  var capped: chop.Plan = chop.plan(0, 24, 7)
+  chop.split_every(capped, 500, 120, chop.mode_nearest())
+  expect(ks_text(capped) == "124,124,124,124,22", "tail becomes a 22 frame clip")
+  // a long leftover stays a clip of its own
+  chop.split_every(plan, 526, 120, chop.mode_nearest())
+  expect(ks_text(plan) == "124,124,124,124,39", "long tail is its own clip")
+  // N parts of a 10 s track: 80 frames -> 73 nearest, the 21 left over fold into the last clip
+  chop.split_count(plan, 240, 3, chop.mode_nearest())
+  expect(ks_text(plan) == "73,73,107", "three parts")
+  // empty track
+  chop.split_every(plan, 0, 120, chop.mode_nearest())
+  expect(chop.count(plan) == 0, "empty track has no segments")
+
+  // cuts: starts follow the running sum
+  chop.split_every(plan, 480, 124, chop.mode_nearest())
+  expect(chop.segment_start(plan, 2) == 248, "start of segment 2")
+  expect(chop.segment_at(plan, 130) == 1, "frame 130 is in segment 1")
+  expect(chop.nearest_cut(plan, 250) == 2, "nearest cut")
+
+  // shift: move cut 1 from 124 to 80 -> first segment 78 (k 4 = 73? 80-0=80 -> d=75/17=4.41 -> k4 = 73), later ones shift
+  match chop.move_cut(plan, 1, 80, false, 480, chop.mode_nearest()) {
+    ok(_) => {},
+    err(m) => { expect(false, str.view(m)) },
+  }
+  expect(chop.segment_frames(plan, 0) == 73, "shifted first segment")
+  expect(chop.segment_start(plan, 1) == 73, "cut moved to 73")
+  expect(chop.segment_frames(plan, 1) == 124, "later segment unchanged")
+  expect(chop.total_frames(plan) >= 480, "settle covers the whole track")
+  // stretch: cuts beyond the next segment stay within one step
+  chop.split_every(plan, 480, 124, chop.mode_nearest())
+  let end_before: u64 = chop.segment_start(plan, 2)
+  match chop.move_cut(plan, 1, 90, true, 480, chop.mode_nearest()) {
+    ok(_) => {},
+    err(m) => { expect(false, str.view(m)) },
+  }
+  let end_after: u64 = chop.segment_start(plan, 2)
+  let drift: u64 = if end_after > end_before { end_after - end_before } else { end_before - end_after }
+  expect(drift <= 17, "stretch keeps the later cut within one step")
+  // stretch with no room is refused and leaves the plan as it was
+  chop.split_every(plan, 480, 124, chop.mode_nearest())
+  let before_text: string = ks_text(plan)
+  match chop.move_cut(plan, 1, 240, true, 480, chop.mode_nearest()) {
+    ok(_) => { expect(false, "stretch past the next segment must fail") },
+    err(_) => {},
+  }
+  expect(ks_text(plan) == before_text, "failed stretch changes nothing")
+  match chop.move_cut(plan, 0, 40, false, 480, chop.mode_nearest()) {
+    ok(_) => { expect(false, "cut 0 cannot move") },
+    err(_) => {},
+  }
+  match chop.move_cut(plan, 1, 0, false, 480, chop.mode_nearest()) {
+    ok(_) => { expect(false, "cut before the previous cut") },
+    err(_) => {},
+  }
+
+  // stepper
+  chop.split_every(plan, 480, 124, chop.mode_nearest())
+  match chop.step_segment(plan, 0, 0 - 1, 480, chop.mode_nearest()) {
+    ok(_) => {},
+    err(m) => { expect(false, str.view(m)) },
+  }
+  expect(chop.segment_frames(plan, 0) == 107, "stepper down one grid step")
+  match chop.step_segment(plan, 0, 1, 480, chop.mode_nearest()) {
+    ok(_) => {},
+    err(m) => { expect(false, str.view(m)) },
+  }
+  expect(chop.segment_frames(plan, 0) == 124, "stepper up one grid step")
+  chop.split_every(plan, 480, 22, chop.mode_nearest())
+  match chop.step_segment(plan, 0, 0 - 1, 480, chop.mode_nearest()) {
+    ok(_) => { expect(false, "cannot go below 22 frames") },
+    err(_) => {},
+  }
+  match chop.step_segment(plan, 0, 100, 480, chop.mode_nearest()) {
+    ok(_) => { expect(false, "cannot exceed max k") },
+    err(_) => {},
+  }
+  match chop.set_segment_frames(plan, 0, 100, 480, chop.mode_nearest()) {
+    ok(_) => {},
+    err(m) => { expect(false, str.view(m)) },
+  }
+  expect(chop.segment_frames(plan, 0) == 107, "typed 100 frames snaps to 107")
+
+  // file layer: a 3 s stereo 8 kHz ramp split into 24 fps H3 segments, written and read back
+  let scratch: string = path.join(system.temp_directory(), "mm-air-audio-chop-test")
+  var track: audio.AudioBuffer = match audio.buffer(8000, 2) {
+    ok(value) => value,
+    err(_) => { panic "buffer" },
+  }
+  var i: u64 = 0
+  loop {
+    if i >= 24000 { break }
+    array.push(struct.borrow(track, field=samples), cast.float(i) / 24000.0)
+    array.push(struct.borrow(track, field=samples), 0.0 - cast.float(i) / 24000.0)
+    i = i + 1
+  }
+  expect(audio.num_frames(track) == 24000, "track frames")
+  let peaks: array<f32> = chop_io.peaks(track, 100)
+  expect(array.len(peaks) == 100, "one peak per column")
+  expect(array.get(peaks, 99) > array.get(peaks, 0), "ramp peaks rise")
+  var sliced: audio.AudioBuffer = chop_io.slice(track, 22000, 4000)
+  expect(audio.num_frames(sliced) == 4000, "slice keeps the requested length")
+  expect(array.get(struct.borrow(sliced, field=samples), 2 * 3000) == 0.0, "padding past the end is silent")
+  expect(array.get(struct.borrow(sliced, field=samples), 0) > 0.9, "slice starts at sample 22000")
+  var small: chop.Plan = chop.plan(0, 24, 20)
+  chop.split_every(small, 72, 22, chop.mode_nearest())
+  expect(ks_text(small) == "22,22,39", "3 s track in 22-frame clips folds the 6-frame tail")
+  var names: array<string> = match chop_io.write_segments(track, small, str.view(scratch), "take") {
+    ok(value) => value,
+    err(m) => { panic "write segments" },
+  }
+  expect(array.len(names) == 3, "three files")
+  var back: audio.AudioBuffer = match audio.read_wav(str.view(array.borrow(names, 1))) {
+    ok(value) => value,
+    err(_) => { panic "read back" },
+  }
+  // segment 1 is frames 22..44 of the plan: 22/24*8000 = 7333.33 -> 7333 samples, length 7333 or 7334
+  let expected_len: u64 = chop.segment_sample_end(small, 1, 8000) - chop.segment_sample_start(small, 1, 8000)
+  expect(audio.num_frames(back) == expected_len, "written segment length follows the grid")
+  io.write("audio_chop checks passed\n")
+  0
+}

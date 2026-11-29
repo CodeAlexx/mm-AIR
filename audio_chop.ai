@@ -1,0 +1,227 @@
+// Audio chopper arithmetic: cut a soundtrack into segments whose lengths sit on a video model's frame grid.
+// Pure and CPU only. H3 clips have 17k+5 frames (22 is the shortest useful clip, k=1); LTX clips have 8k+1.
+// A Plan is the ordered list of segment sizes (k values) from frame 0 of the soundtrack; the cuts are the running sums.
+module app.mm_air.audio_chop
+import std.math as math
+
+pub fn grid_h3() -> u64 effects {} { 0 }
+pub fn grid_ltx() -> u64 effects {} { 1 }
+pub fn mode_nearest() -> u64 effects {} { 0 }
+pub fn mode_down() -> u64 effects {} { 1 }
+pub fn mode_up() -> u64 effects {} { 2 }
+
+// Frames per grid step and the frame count at k=0.
+pub fn step(grid: u64) -> u64 effects {} { if grid == 0 { 17 } else { 8 } }
+pub fn base(grid: u64) -> u64 effects {} { if grid == 0 { 5 } else { 1 } }
+pub fn frames_for(grid: u64, k: u64) -> u64 effects {} { base(grid) + step(grid) * k }
+// k=0 (5 frames, or 1 frame for LTX) is too short to carry a clip: the shortest segment is k=1 (22 frames for H3).
+pub fn min_frames(grid: u64) -> u64 effects {} { frames_for(grid, 1) }
+
+// H3 reads at most this many seconds of one reference soundtrack (480000 samples at 32 kHz).
+pub fn h3_audio_seconds() -> u64 effects {} { 15 }
+// Largest k whose clip fits in `cap_frames` (0 = no cap, returns a very large k).
+pub fn max_k_for(grid: u64, cap_frames: u64) -> u64 effects {} {
+  if cap_frames == 0 { return 1000000 }
+  if cap_frames < min_frames(grid) { return 1 }
+  (cap_frames - base(grid)) / step(grid)
+}
+
+// Frames in `seconds` at `fps`, rounded to the nearest frame (0 for non-finite or negative input).
+pub fn frames_from_seconds(seconds: f64, fps: u64) -> u64 effects {} {
+  if not math.is_finite(seconds) or seconds <= 0.0 { return 0 }
+  cast.sat(math.round(seconds * cast.float(fps)))
+}
+
+// The grid step count for a frame count. Fewer frames than the minimum rounds up to k=1; k is capped at max_k.
+pub fn k_from_frames(grid: u64, frames: u64, mode: u64, max_k: u64) -> u64 effects {} {
+  let b: u64 = base(grid)
+  let s: u64 = step(grid)
+  var k: u64 = 0
+  if frames > b {
+    let d: u64 = frames - b
+    k = if mode == 1 { d / s } else if mode == 2 { (d + s - 1) / s } else { (2 * d + s) / (2 * s) }
+  }
+  if k < 1 { k = 1 }
+  if max_k >= 1 and k > max_k { k = max_k }
+  k
+}
+
+// Snap a frame count onto the grid (the frame count of k_from_frames).
+pub fn snap_frames(grid: u64, frames: u64, mode: u64, max_k: u64) -> u64 effects {} {
+  frames_for(grid, k_from_frames(grid, frames, mode, max_k))
+}
+
+// Sample index of a frame boundary, rounded to the nearest sample.
+pub fn sample_at(frame: u64, rate: u64, fps: u64) -> u64 effects {} { (frame * rate + fps / 2) / fps }
+
+pub type Plan = struct { grid: u64, fps: u64, max_k: u64, ks: array<u64> }
+
+pub fn plan(grid: u64, fps: u64, max_k: u64) -> Plan effects {alloc} {
+  Plan { grid: grid, fps: fps, max_k: max_k, ks: [] }
+}
+
+pub fn count(value: ref<Plan>) -> u64 effects {} { array.len(struct.borrow(value, field=ks)) }
+
+pub fn segment_frames(value: ref<Plan>, index: u64) -> u64 effects {} {
+  frames_for(value.grid, array.get(struct.borrow(value, field=ks), index))
+}
+
+// First frame of a segment (index == count gives the covered total).
+pub fn segment_start(value: ref<Plan>, index: u64) -> u64 effects {} {
+  var sum: u64 = 0
+  var i: u64 = 0
+  loop {
+    if i >= index or i >= count(value) { break }
+    sum = sum + segment_frames(value, i)
+    i = i + 1
+  }
+  sum
+}
+
+pub fn total_frames(value: ref<Plan>) -> u64 effects {} { segment_start(value, count(value)) }
+
+pub fn segment_sample_start(value: ref<Plan>, index: u64, rate: u64) -> u64 effects {} {
+  sample_at(segment_start(value, index), rate, value.fps)
+}
+pub fn segment_sample_end(value: ref<Plan>, index: u64, rate: u64) -> u64 effects {} {
+  sample_at(segment_start(value, index + 1), rate, value.fps)
+}
+
+// Append segments of about `per_frames` until `total` frames are covered. The last segment rounds up so no audio is
+// lost (a file writer pads its tail with silence). A leftover shorter than the minimum clip is folded into the last
+// segment when that still fits max_k, otherwise it becomes its own minimum segment.
+fn fill(value: ref<Plan>, total: u64, per_frames: u64, mode: u64) -> unit effects {alloc} {
+  let want: u64 = k_from_frames(value.grid, per_frames, mode, value.max_k)
+  let want_frames: u64 = frames_for(value.grid, want)
+  loop {
+    let covered: u64 = total_frames(value)
+    if covered >= total { break }
+    let remaining: u64 = total - covered
+    if want_frames >= remaining {
+      array.push(struct.borrow(value, field=ks), k_from_frames(value.grid, remaining, mode_up(), value.max_k))
+      break
+    }
+    if remaining - want_frames < min_frames(value.grid) {
+      let whole: u64 = k_from_frames(value.grid, remaining, mode_up(), value.max_k)
+      if frames_for(value.grid, whole) >= remaining {
+        array.push(struct.borrow(value, field=ks), whole)
+        break
+      }
+    }
+    array.push(struct.borrow(value, field=ks), want)
+  }
+}
+
+// Replace the plan by segments of about `per_frames`, covering `total` frames.
+pub fn split_every(value: ref<Plan>, total: u64, per_frames: u64, mode: u64) -> unit effects {alloc} {
+  let _ = ref.swap(struct.borrow(value, field=ks), array.new())
+  fill(value, total, per_frames, mode)
+}
+
+// Replace the plan by `parts` segments of about equal length.
+pub fn split_count(value: ref<Plan>, total: u64, parts: u64, mode: u64) -> unit effects {alloc} {
+  let n: u64 = if parts < 1 { 1 } else { parts }
+  split_every(value, total, (total + n - 1) / n, mode)
+}
+
+// After an edit: drop segments that start at or past the end of the soundtrack, then cover any tail an edit uncovered.
+pub fn settle(value: ref<Plan>, total: u64, mode: u64) -> unit effects {alloc} {
+  var kept: array<u64> = []
+  var start: u64 = 0
+  var last_frames: u64 = min_frames(value.grid)
+  var i: u64 = 0
+  loop {
+    if i >= count(value) or start >= total { break }
+    let k: u64 = array.get(struct.borrow(value, field=ks), i)
+    array.push(kept, k)
+    last_frames = frames_for(value.grid, k)
+    start = start + last_frames
+    i = i + 1
+  }
+  let _ = ref.swap(struct.borrow(value, field=ks), kept)
+  fill(value, total, last_frames, mode)
+}
+
+// Make segment `index` span `k` steps; later cuts shift with it.
+fn set_k(value: ref<Plan>, index: u64, k: u64) -> unit effects {} {
+  array.set(struct.borrow(value, field=ks), index, k)
+}
+
+// Per-segment stepper: grow or shrink one segment by `delta` grid steps. Later segments shift (the soundtrack end
+// stays fixed, so tail segments are trimmed or appended by settle).
+pub fn step_segment(value: ref<Plan>, index: u64, delta: i64, total: u64, mode: u64) -> result<unit, string> effects {alloc} {
+  if index >= count(value) { return result.err("No such segment") }
+  let k: u64 = array.get(struct.borrow(value, field=ks), index)
+  var next: u64 = k
+  if delta < 0 {
+    let down: u64 = cast.sat(0 - delta)
+    if down >= k { return result.err("A segment cannot be shorter than the minimum clip") }
+    next = k - down
+  } else {
+    next = k + cast.sat(delta)
+  }
+  if next < 1 { return result.err("A segment cannot be shorter than the minimum clip") }
+  if value.max_k >= 1 and next > value.max_k { return result.err("That segment would be longer than the longest usable clip") }
+  set_k(value, index, next)
+  settle(value, total, mode)
+  result.ok(())
+}
+
+// Set a segment to the grid size nearest a typed frame count.
+pub fn set_segment_frames(value: ref<Plan>, index: u64, frames: u64, total: u64, mode: u64) -> result<unit, string> effects {alloc} {
+  if index >= count(value) { return result.err("No such segment") }
+  set_k(value, index, k_from_frames(value.grid, frames, mode, value.max_k))
+  settle(value, total, mode)
+  result.ok(())
+}
+
+// Drag the cut that starts segment `boundary` (1..count-1) to `frame`, snapped to the grid through the length of the
+// segment before it. Shift (stretch=false): every later segment keeps its size and moves with the cut. Stretch: the
+// segment after the cut absorbs the change so the cuts beyond it stay put, within one grid step of rounding.
+pub fn move_cut(value: ref<Plan>, boundary: u64, frame: u64, stretch: bool, total: u64, mode: u64)
+    -> result<unit, string> effects {alloc} {
+  if boundary == 0 or boundary >= count(value) { return result.err("Only a cut between two segments can move") }
+  let before: u64 = segment_start(value, boundary - 1)
+  if frame <= before { return result.err("A cut cannot move before the previous cut") }
+  let k_prev: u64 = k_from_frames(value.grid, frame - before, mode, value.max_k)
+  if stretch {
+    let after_end: u64 = segment_start(value, boundary + 1)
+    let new_cut: u64 = before + frames_for(value.grid, k_prev)
+    if after_end < new_cut + min_frames(value.grid) {
+      return result.err("Stretch leaves the next segment shorter than the minimum clip; use shift instead")
+    }
+    set_k(value, boundary, k_from_frames(value.grid, after_end - new_cut, mode, value.max_k))
+  }
+  set_k(value, boundary - 1, k_prev)
+  settle(value, total, mode)
+  result.ok(())
+}
+
+// The segment that contains `frame` (the last one when `frame` is past the end).
+pub fn segment_at(value: ref<Plan>, frame: u64) -> u64 effects {} {
+  var i: u64 = 0
+  loop {
+    if i + 1 >= count(value) { break }
+    if frame < segment_start(value, i + 1) { break }
+    i = i + 1
+  }
+  i
+}
+
+// The cut (a segment's first frame, index >= 1) nearest to `frame`; 0 when there is no cut.
+pub fn nearest_cut(value: ref<Plan>, frame: u64) -> u64 effects {} {
+  var best: u64 = 0
+  var best_gap: u64 = 18446744073709551615
+  var i: u64 = 1
+  loop {
+    if i >= count(value) { break }
+    let at: u64 = segment_start(value, i)
+    let gap: u64 = if at > frame { at - frame } else { frame - at }
+    if gap < best_gap {
+      best_gap = gap
+      best = i
+    }
+    i = i + 1
+  }
+  best
+}
