@@ -1137,7 +1137,15 @@ fn decode_loras(document: ref<json.Document>) -> result<array<LoraEntry>,string>
   result.ok(output)
 }
 
+// The H3 latent upscale choice stored with a result (so Reuse restores it); see h3_upscale_post.ai.
+pub type UpscaleParams = struct {kind:u32,scale:u32,tier:u32,chain:bool}
+
 pub fn encode_h3(request: ref<h3.Request>, loras: ref<array<LoraEntry>>)
+    -> result<string,string> effects {alloc} {
+  encode_h3_upscale(request,loras,option.none())
+}
+
+pub fn encode_h3_upscale(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, upscale: option<UpscaleParams>)
     -> result<string,string> effects {alloc} {
   try validate_loras(loras)
   var out: codec.Writer = codec.writer()
@@ -1174,11 +1182,34 @@ pub fn encode_h3(request: ref<h3.Request>, loras: ref<array<LoraEntry>>)
     lora_index = lora_index + 1
   }
   codec.end_array(out)
+  match upscale {
+    some(chosen) => {
+      codec.key(out,"h3_upscale")
+      codec.begin_object(out)
+      codec.field_u64(out,"kind",cast.wrap(chosen.kind))
+      codec.field_u64(out,"scale",cast.wrap(chosen.scale))
+      codec.field_u64(out,"tier",cast.wrap(chosen.tier))
+      codec.field_bool(out,"chain",chosen.chain)
+      codec.end_object(out)
+    },
+    none => {},
+  }
   codec.end_object(out)
   match codec.finish(out) {
     ok(value) => result.ok(value),
     err(error) => result.err(codec.describe(error)),
   }
+}
+
+// The upscale choice of a saved H3 result; none when the result was made without one.
+pub fn decode_upscale(source: str) -> option<UpscaleParams> effects {alloc} {
+  var document: json.Document = match json.parse(source) { ok(value) => value, err(_) => { return option.none() }, }
+  let object: u64 = match json.get(document, json.root(), "h3_upscale") { some(value) => value, none => { return option.none() }, }
+  let kind: u64 = match json.get(document, object, "kind") { some(i) => match json.as_u64(document, i) { some(v) => v, none => 0 }, none => 0 }
+  let scale: u64 = match json.get(document, object, "scale") { some(i) => match json.as_u64(document, i) { some(v) => v, none => 1 }, none => 1 }
+  let tier: u64 = match json.get(document, object, "tier") { some(i) => match json.as_u64(document, i) { some(v) => v, none => 0 }, none => 0 }
+  let chain: bool = match json.get(document, object, "chain") { some(i) => match json.as_bool(document, i) { some(v) => v, none => false }, none => false }
+  option.some(UpscaleParams {kind: cast.sat(kind), scale: cast.sat(scale), tier: cast.sat(tier), chain: chain})
 }
 
 pub fn encode(request: ref<h3.Request>) -> result<string,string> effects {alloc} {

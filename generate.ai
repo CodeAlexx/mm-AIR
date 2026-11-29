@@ -70,6 +70,7 @@ import "outpaint_runtime.ai" as outpaint_runtime
 import "repair_runtime.ai" as repair_runtime
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
+import "h3_upscale_post.ai" as h3_upscale_post
 import "parameters.ai" as parameters
 
 fn projection_id(value:session.Projection)->u64 effects{}{
@@ -630,6 +631,10 @@ pub type Job = struct {
   relayvsr_final_output:string,
   relayvsr_progress_path:string,
   relayvsr_cancel_path:string,
+  // Optional H3 latent upscale after generation (3D / 2D / resize, optional chain); see h3_upscale_post.ai.
+  h3up_enabled:bool,
+  h3up_settings:h3_upscale_post.Settings,
+  h3up_final_output:string,
   // Long Ref2VA, Video Swap and guide edits: overlapping windows in one process (std.inference.h3.v2v).
   windows: v2v.Settings,
   progress: channel.Ticket
@@ -920,6 +925,9 @@ pub fn job_loras(configuration: ref<Configuration>, prompt: str,
     relayvsr_final_output:string.new(),
     relayvsr_progress_path:string.new(),
     relayvsr_cancel_path:string.new(),
+    h3up_enabled:false,
+    h3up_settings:h3_upscale_post.default_settings(),
+    h3up_final_output:string.new(),
     windows: v2v.Settings {window_frames: struct.borrow(configuration, field=presets).rolling_window_frames,
       overlap_frames: 22, min_final_frames: 0, carry: true, tile_width: 0, tile_height: 0, tile_overlap: 0,
       crop_pictures: false, tile_audio: v2v.TileAudio.FirstTile, tile_carry: v2v.TileCarry.OwnTile,
@@ -990,6 +998,20 @@ pub fn enable_relayvsr(job:ref<Job>,settings:relayvsr_post.Settings)
   let _=ref.swap(struct.borrow(job,field=relayvsr_final_output),final_output)
   struct.set(job,settings,field=relayvsr_settings)
   struct.set(job,true,field=relayvsr_enabled)
+  result.ok(())
+}
+
+pub fn enable_h3up(job:ref<Job>,settings:h3_upscale_post.Settings)
+    ->result<unit,string> effects {alloc} {
+  if character_sheet.valid(job.character_sheet_mode){
+    return result.err("Restore / Upscale requires a video result, not a character-sheet PNG")
+  }
+  let final_output=string.copy(struct.borrow(job,field=output))
+  let source_output=text.concat(str.view(final_output),".pre-h3up.mp4")
+  let _=ref.swap(struct.borrow(job,field=output),source_output)
+  let _=ref.swap(struct.borrow(job,field=h3up_final_output),final_output)
+  struct.set(job,settings,field=h3up_settings)
+  struct.set(job,true,field=h3up_enabled)
   result.ok(())
 }
 
@@ -1248,13 +1270,57 @@ fn apply_relayvsr(job:ref<Job>,generated:Outcome own,
   }
 }
 
+// H3 latent upscale of the finished clip. The video VAE sources are the generation's own deployment; the generation
+// context is already closed here, so this opens its own GPU context (inside h3_upscale_post).
+fn apply_h3up(job:ref<Job>,generated:Outcome own,
+              sender:ref<option<channel.Sender>>)->Outcome
+    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  var finished=generated
+  if not job.h3up_enabled or not finished.succeeded{return finished}
+  let source=string.copy(struct.borrow(finished,field=output))
+  let final_output=string.copy(struct.borrow(job,field=h3up_final_output))
+  report(sender,"Unloading the generation model and reclaiming its GPU context")
+  let checkpoint_root=string.copy(struct.borrow(job,field=checkpoint_root))
+  let donor_root=string.copy(struct.borrow(job,field=donor_root))
+  var layout=match h3_deployment.load(str.view(struct.borrow(job,field=deployment_file))){
+    ok(value)=>value,
+    err(problem)=>{return outcome(true,str.view(source),text.concat(
+      "H3 generation completed and is displayed without upscaling; optional post-process failed: ",problem))},
+  }
+  var roots=h3_deployment.Roots {checkpoint_root:string.copy(str.view(checkpoint_root)),
+    donor_root:string.copy(str.view(donor_root)),
+    manifest_root:string.copy(struct.borrow(job,field=manifest_root)),layout:layout}
+  var run_policy=h3_policy.copy(struct.borrow(job,field=policy))
+  var sources=match h3_deployment.sources(roots,job.model,job.task,job.evaluations,
+      str.len(struct.borrow(job,field=motion_context_path))!=0,job.timing,job.schedule_kind,run_policy){
+    ok(value)=>value,
+    err(problem)=>{return outcome(true,str.view(source),text.concat(
+      "H3 generation completed and is displayed without upscaling; optional post-process failed: ",problem))},
+  }
+  report(sender,text.concat("Upscaling generated video: ",h3_upscale_post.kind_name(job.h3up_settings.kind)))
+  var clips:array<string> = [string.copy(str.view(source))]
+  match h3_upscale_post.run(sources,str.view(checkpoint_root),str.view(donor_root),clips,
+      str.view(final_output),struct.borrow(job,field=scratch_root),job.h3up_settings,
+      job.windows.window_frames,job.windows.overlap_frames){
+    ok(completed)=>{
+      var held=completed
+      outcome(true,struct.borrow(held,field=final_output),
+        "H3 upscale completed; pre-upscale generation retained")},
+    err(message)=>outcome(true,str.view(source),text.concat(
+      "H3 generation completed and is displayed without upscaling; optional post-process failed: ",
+      str.view(message))),
+  }
+}
+
 fn apply_post(job:ref<Job>,generated:Outcome own,
               sender:ref<option<channel.Sender>>)->Outcome
     effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
   if channel.cancellation_requested(sender) { return generated }
   let restored=apply_seedvr2(job,generated,sender)
   if channel.cancellation_requested(sender) { return restored }
-  apply_relayvsr(job,restored,sender)
+  let relayed=apply_relayvsr(job,restored,sender)
+  if channel.cancellation_requested(sender) { return relayed }
+  apply_h3up(job,relayed,sender)
 }
 
 pub fn no_progress() -> channel.Ticket effects {alloc} {
