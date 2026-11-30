@@ -224,12 +224,17 @@ fn check(arguments:array<string> own,message:str)->result<unit,string> effects {
 
 // The upscaled picture is silent; carry the source audio. One clip: its track is copied. Several clips: their tracks
 // are joined in order, so the sound stays continuous across the cuts.
-fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str)->result<unit,string>
+// `keep`: frames of the source clip (0 = all): the upscale ran on the next 17n+5 grid length, so the extra frames at
+// the end (the last source frame repeated) are cut off and the result is exactly as long as the source.
+fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str,keep:u64)->result<unit,string>
     effects {alloc,fs.meta,fs.read,fs.write,process} {
   if array.len(clips)==1{
-    return check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",
-      string.copy(array.borrow(clips,0)),"-map","0:v:0","-map","1:a:0?","-c:v","copy","-c:a","copy","-shortest",
-      string.copy(output)],"FFmpeg could not carry the source audio onto the upscaled video")
+    var single:array<string> = ["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",
+      string.copy(array.borrow(clips,0)),"-map","0:v:0","-map","1:a:0?","-c:v","copy","-c:a","copy"]
+    if keep>0{array.push(single,string.copy("-frames:v"))
+      array.push(single,string.from_int(keep))}
+    array.push(single,string.copy(output))
+    return check(single,"FFmpeg could not carry the source audio onto the upscaled video")
   }
   var arguments:array<string> = ["ffmpeg","-nostdin","-v","error","-y"]
   var graph=string.new()
@@ -257,9 +262,13 @@ fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str)->resu
     "FFmpeg could not carry the joined audio onto the upscaled video")
 }
 
-fn strip_silent(silent:str,output:str)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
-  check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-map","0:v:0","-an","-c:v","copy",
-    string.copy(output)],"FFmpeg could not write the upscaled video")
+fn strip_silent(silent:str,output:str,keep:u64)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
+  var arguments:array<string> = ["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-map","0:v:0","-an",
+    "-c:v","copy"]
+  if keep>0{array.push(arguments,string.copy("-frames:v"))
+    array.push(arguments,string.from_int(keep))}
+  array.push(arguments,string.copy(output))
+  check(arguments,"FFmpeg could not write the upscaled video")
 }
 
 // Upscale `clips` (one finished clip, a long joined video, or several continued clips in order) into `output`.
@@ -283,9 +292,10 @@ pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<a
   let model_file=try checkpoint(value.kind,hint_a,hint_b)
   let first=array.borrow(clips,0)
   let info=try repair_runtime.inspect(first,work_root)
-  // Generated H3 clips are 17n+5 frames; a duration probe can land one frame off, so snap to the grid.
+  // The upscaler runs on whole H3 latents (17n+5 frames): round UP to the grid (the decoder repeats the last frame
+  // to fill it) and cut the result back to the source's frame count, so no frame is lost and none is added.
   if info.frames<5{return result.err("The clip is shorter than five frames")}
-  let grid:u64=5+17*((info.frames-5+8)/17)
+  let grid:u64=5+17*((info.frames-5+16)/17)
   let geometry=match h3_media.geometry(grid,info.width,info.height){
     ok(found)=>found,err(problem)=>{var held=problem
       return result.err(h3_media.error_message(held))},}
@@ -322,8 +332,9 @@ pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<a
     let _=files.remove(str.view(silent))
     let _=files.remove(str.view(scratch))
     return result.err(problem)},}
-  let muxed=if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch))}
-    else{strip_silent(str.view(silent),output)}
+  let keep:u64=if chained{0}else{info.frames}
+  let muxed=if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch),keep)}
+    else{strip_silent(str.view(silent),output,keep)}
   let _=files.remove(str.view(silent))
   let _=files.remove(str.view(scratch))
   let _=try muxed
