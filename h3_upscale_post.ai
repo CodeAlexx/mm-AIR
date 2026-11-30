@@ -25,8 +25,10 @@ pub type Completed=struct {metadata:string,final_output:string}
 
 // How the cuts of a chain were joined: `locked` = joins whose shared head the upscaler held exactly (continued
 // clips, see h3_chain_link.ai); `plain` = joins recorded as continued that fell back to a plain cut.
-// keep: the frames of the joined result (the chain's length without the last clip's grid padding; 0 = unknown).
-pub type Joins=struct {locked:u64,plain:u64,keep:u64=0}
+pub type Joins=struct {locked:u64,plain:u64}
+
+// Where each clip of an upscaled chain sits in the joined result: clip k is frames [starts[k], starts[k]+lengths[k]).
+type Layout=struct {joins:Joins,starts:array<u64>,lengths:array<u64>}
 
 pub fn default_settings()->Settings effects {} {
   Settings {kind:0,scale:1,tier:0,chain:false,preserve_audio:true}
@@ -116,7 +118,8 @@ pub fn sidecar_path(output:str)->string effects {alloc} {
   text.concat(output,".h3upscale.json")
 }
 
-fn metadata(value:Settings,model_file:str,clips:u64,source:str,output:str,joins:Joins)->result<string,string> effects {alloc} {
+fn metadata(value:Settings,model_file:str,clips:u64,source:str,output:str,joins:Joins,part:u64)
+    ->result<string,string> effects {alloc} {
   var writer=codec.writer()
   codec.begin_object(writer)
   codec.field_text(writer,"schema","mm-air.h3upscale.postprocess")
@@ -128,6 +131,8 @@ fn metadata(value:Settings,model_file:str,clips:u64,source:str,output:str,joins:
   codec.field_f64(writer,"factor",scale_factor(value.scale))
   codec.field_bool(writer,"chain",value.chain)
   codec.field_u64(writer,"clips",clips)
+  // A chain of continued takes is split back into the takes: this file is part `part` of `clips` (1-based).
+  if part>0{codec.field_u64(writer,"chain_part",part)}
   if joins.locked+joins.plain>0{
     codec.field_u64(writer,"locked_joins",joins.locked)
     codec.field_u64(writer,"plain_joins",joins.plain)
@@ -180,7 +185,7 @@ fn linked_input(previous:str,previous_frames:u64,clip:str,context:u64,output:str
 fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,
     clips:ref<array<string>>,contexts:ref<array<u64>>,spec:str,factor:f64,width:u64,height:u64,work_root:str,
     scratch:str,output:str)
-    ->result<Joins,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    ->result<Layout,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
   var file_frames:array<u64> = []
   var at:u64=0
   loop{if at>=array.len(clips){break}
@@ -192,7 +197,8 @@ fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<sessio
   var joins=Joins{locked:0,plain:0}
   var chain:array<upscale_video.ChainClip>=array.new()
   var grids:array<u64> = []
-  var pad:u64=0
+  var starts:array<u64> = []
+  var next_start:u64=0
   var entered:string=string.new()
   var entered_frames:u64=0
   at=0
@@ -210,21 +216,22 @@ fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<sessio
     }else if at>0 and wanted>0{
       joins.plain=joins.plain+1
     }
-    // Whole H3 latents (17n+5 frames). The last clip rounds UP (the loader repeats its last frame to fill the grid)
-    // and the padding is cut off the joined result, so its final frames are kept; an earlier clip keeps the nearest
-    // grid length, since padding there would hold a frame at the cut.
-    let last:bool=at+1==array.len(clips)
-    let grid:u64=if last{5+17*((frames-5+16)/17)}else{5+17*((frames-5+8)/17)}
-    if last{pad=grid-frames}
+    // Whole H3 latents (17n+5 frames), rounded UP: the loader repeats a clip's last frame to fill the grid and the
+    // split (split_chain) drops that padding again. A locked join needs the clip before it on the grid already, so
+    // padding never sits under a locked head. In the joined result a locked clip starts after its head frames.
+    let grid:u64=5+17*((frames-5+16)/17)
     array.push(grids,grid)
+    array.push(starts,next_start)
+    next_start=next_start+grid-(if head>0{wanted}else{0})
     entered=string.copy(str.view(source))
     entered_frames=frames
     array.push(chain,upscale_video.ChainClip{source:source,frames:grid,head:head})
     at=at+1}
   try upscale_video.run_chain(context,stream,sources,chain,spec,factor,width,height,upscale_video.chain_settings(),
     scratch,output)
-  joins.keep=upscale_video.chain_frames(array.view(grids),array.view(heads))-pad
-  result.ok(joins)
+  if next_start!=upscale_video.chain_frames(array.view(grids),array.view(heads)){
+    return result.err("The upscale chain's layout does not match its joined result")}
+  result.ok(Layout{joins:joins,starts:starts,lengths:file_frames})
 }
 // ---- end AIR BRIDGE ----
 
@@ -294,6 +301,66 @@ fn seconds_of(frames:u64)->string effects {alloc} {
   out
 }
 
+// Splits the upscaled chain `silent` back into its takes. Clip k (its own generation, clips[k]) becomes
+// frames [starts[k], starts[k]+lengths[k]) with its own sound. The last clip is the job's `output`; every earlier clip
+// replaces its take's file (h3_chain_link.take_of): the take's previous file is kept as "<take>.pre-chain.mp4", or,
+// when the take was never post-processed, its generation is kept as "<take>.pre-h3up.mp4" like any upscaled take.
+// Each part is written next to its take and renamed over it, so no file is changed in place.
+fn split_chain(silent:str,clips:ref<array<string>>,layout:ref<Layout>,output:str,value:Settings,model_file:str)
+    ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
+  let count=array.len(clips)
+  var k:u64=0
+  loop{if k>=count{break}
+    let clip=str.view(array.borrow(clips,k))
+    let last:bool=k+1==count
+    let target:string=if last{string.copy(output)}else{chain_link.take_of(clip)}
+    let start:u64=array.get(struct.borrow(layout,field=starts),k)
+    let take_frames:u64=array.get(struct.borrow(layout,field=lengths),k)
+    let part=text.concat(str.view(target),".part.mp4")
+    var graph=text.concat("[0:v]trim=start_frame=",str.view(string.from_int(start)))
+    string.append(graph,text.concat(":end_frame=",str.view(string.from_int(start+take_frames))))
+    string.append(graph,",setpts=PTS-STARTPTS[v]")
+    var arguments:array<string> = ["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",
+      string.copy(clip),"-filter_complex",graph,"-map","[v]"]
+    if value.preserve_audio{
+      array.push(arguments,string.copy("-map"))
+      array.push(arguments,string.copy("1:a:0?"))
+      array.push(arguments,string.copy("-c:a"))
+      array.push(arguments,string.copy("copy"))}
+    var tail:array<string> = ["-c:v","libx264","-preset","medium","-crf","10","-pix_fmt","yuv420p","-frames:v",
+      string.from_int(take_frames),string.copy(str.view(part))]
+    var at:u64=0
+    loop{if at>=array.len(tail){break}
+      array.push(arguments,string.copy(str.view(array.borrow(tail,at))))
+      at=at+1}
+    try check(arguments,"FFmpeg could not cut a take out of the upscaled chain")
+    var generation:string=string.copy(clip)
+    if not last{
+      if str.view(target)==clip{
+        // never post-processed: its file is its generation; keep it as such
+        generation=text.concat(clip,chain_link.pre_upscale_suffix())
+        match files.rename(clip,str.view(generation)){ok(_)=>{},err(problem)=>{
+          return result.err(text.concat("Could not keep a take's generation: ",problem.message))},}
+      }else{
+        match files.is_file(str.view(target)){
+          ok(found)=>{if found{
+            match files.rename(str.view(target),str.view(text.concat(str.view(target),".pre-chain.mp4"))){ok(_)=>{},
+              err(problem)=>{return result.err(text.concat("Could not keep a take's previous file: ",problem.message))},}}},
+          err(_)=>{},}
+      }
+    }
+    match files.rename(str.view(part),str.view(target)){ok(_)=>{},err(problem)=>{
+      return result.err(text.concat("Could not place an upscaled take: ",problem.message))},}
+    if not last{
+      var encoded=try metadata(value,model_file,count,str.view(generation),str.view(target),layout.joins,k+1)
+      let sidecar=sidecar_path(str.view(target))
+      match files.write_atomic(str.view(sidecar),text.concat(str.view(sidecar),".tmp"),str.view(encoded)){
+        ok(_)=>{},err(problem)=>{return result.err(text.concat("An upscaled take's sidecar failed: ",problem.message))},}
+    }
+    k=k+1}
+  result.ok(())
+}
+
 fn strip_silent(silent:str,output:str,keep:u64)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
   var arguments:array<string> = ["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-map","0:v:0","-an",
     "-c:v","copy"]
@@ -348,11 +415,11 @@ pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<a
     return result.err(problem)},}
   let factor=scale_factor(value.scale)
   let chained=value.chain or array.len(clips)>1
-  var joins=Joins{locked:0,plain:0}
+  var layout=Layout{joins:Joins{locked:0,plain:0},starts:[],lengths:[]}
   let done:result<unit,string> = if chained{
     match bridge_chain(context,stream,sources,clips,contexts,str.view(upscaler),factor,info.width,info.height,
         work_root,str.view(scratch),str.view(silent)){
-      ok(found)=>{joins=found
+      ok(found)=>{layout=found
         result.ok(())},
       err(problem)=>result.err(problem),}
   }else{
@@ -364,13 +431,18 @@ pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<a
     let _=files.remove(str.view(silent))
     let _=files.remove(str.view(scratch))
     return result.err(problem)},}
-  let keep:u64=if chained{joins.keep}else{info.frames}
-  let muxed=if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch),keep)}
-    else{strip_silent(str.view(silent),output,keep)}
+  // A chain is split back into its takes (each take's file holds only its own frames, as Movie Maker stitches them);
+  // a single clip keeps its own length.
+  let muxed=if chained{split_chain(str.view(silent),clips,layout,output,value,str.view(model_file))}
+    else if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch),info.frames)}
+    else{strip_silent(str.view(silent),output,info.frames)}
   let _=files.remove(str.view(silent))
   let _=files.remove(str.view(scratch))
   let _=try muxed
-  var encoded=try metadata(value,str.view(model_file),array.len(clips),first,output,joins)
+  let parts:u64=if chained and array.len(clips)>1{array.len(clips)}else{0}
+  // a split chain's last part names its own generation (the last clip), as every earlier part does
+  let generated=array.borrow(clips,if parts>0{array.len(clips)-1}else{0})
+  var encoded=try metadata(value,str.view(model_file),array.len(clips),str.view(generated),output,layout.joins,parts)
   let sidecar=sidecar_path(output)
   match files.write_atomic(str.view(sidecar),text.concat(str.view(sidecar),".tmp"),str.view(encoded)){
     ok(_)=>{},err(problem)=>{
