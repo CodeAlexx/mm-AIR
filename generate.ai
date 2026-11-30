@@ -72,6 +72,7 @@ import "repair_runtime.ai" as repair_runtime
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
 import "h3_upscale_post.ai" as h3_upscale_post
+import "h3_chain_link.ai" as chain_link
 import "parameters.ai" as parameters
 
 fn projection_id(value:session.Projection)->u64 effects{}{
@@ -1558,7 +1559,24 @@ fn apply_h3up(job:ref<Job>,generated:Outcome own,
   }
   report(sender,text.concat("Upscaling generated video: ",h3_upscale_post.kind_name(job.h3up_settings.kind)))
   var clips:array<string> = [string.copy(str.view(source))]
-  match h3_upscale_post.run(sources,str.view(checkpoint_root),str.view(donor_root),clips,
+  var contexts:array<u64> = [0]
+  // "Upscale chain" of a continued take: the clips it continued, in order, from their saved links.
+  if job.h3up_settings.chain and str.len(struct.borrow(job,field=motion_context_path))!=0 {
+    let link=chain_link.make_link(str.view(struct.borrow(job,field=motion_context_path)),job.motion_context_frames)
+    var found=chain_link.collect(str.view(source),link)
+    if array.len(found)>1 {
+      clips=[]
+      contexts=[]
+      var at:u64=0
+      loop{if at>=array.len(found){break}
+        let entry=array.borrow(found,at)
+        array.push(clips,string.copy(str.view(struct.borrow(entry,field=source))))
+        array.push(contexts,entry.context_frames)
+        at=at+1}
+      report(sender,text.concat("Upscale chain: ",text.concat(str.view(string.from_int(array.len(found)))," continued clips")))
+    }
+  }
+  match h3_upscale_post.run_linked(sources,str.view(checkpoint_root),str.view(donor_root),clips,contexts,
       str.view(final_output),struct.borrow(job,field=scratch_root),job.h3up_settings,
       job.windows.window_frames,job.windows.overlap_frames){
     ok(completed)=>{

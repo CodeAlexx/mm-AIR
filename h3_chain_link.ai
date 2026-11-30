@@ -1,0 +1,156 @@
+// The link between continued H3 clips, for "Upscale chain".
+//
+// A continued Movie Maker take is generated from the latent tail of the take before it (`<previous>.airh3ctx`,
+// `context_frames` = 5, 22 or 39 pixel frames = 2, 7 or 12 latents). The finished file of the continued take holds
+// only the NEW frames: the generator decodes the context region and trims it away (packing.motion_trim), so the file
+// does not repeat the previous clip's tail. To let the upscaler lock the cut, the chain input of a continued clip is
+// rebuilt as the previous clip's last `context_frames` frames followed by the clip, which is the shape
+// std.inference.h3.upscale_video.run_chain expects for a head of head_latents(context_frames) latents.
+//
+// This module is pure planning and the small saved record. Nothing here runs the GPU.
+module app.mm_air.h3_chain_link
+import std.codec as codec
+import std.files as files
+import std.json as json
+import std.text as text
+
+// previous: the clip this one continued (its file); context_frames: the pixel frames it was conditioned on.
+pub type Link=struct{previous:string,context_frames:u64}
+
+// One clip of a chain in playing order. context_frames is 0 for the first clip and for a plain cut.
+pub type Entry=struct{source:string,context_frames:u64}
+
+pub fn context_suffix()->str effects {} { ".airh3ctx" }
+
+pub fn pre_upscale_suffix()->str effects {} { ".pre-h3up.mp4" }
+
+pub fn max_clips()->u64 effects {} { 64 }
+
+// Latents shared by a continued clip: 5 frames = 2, 22 = 7, 39 = 12. 0 for any other value (no valid link).
+pub fn head_latents(context_frames:u64)->u64 effects {} {
+  if context_frames==5{2}else if context_frames==22{7}else if context_frames==39{12}else{0}
+}
+
+// 17n+5 pixel frames: the only length whose end is a latent boundary, so a following head lines up exactly.
+pub fn on_grid(frames:u64)->bool effects {} { frames>=5 and (frames-5)%17==0 }
+
+// The clip a context artifact belongs to: the artifact is "<clip>.airh3ctx".
+pub fn previous_clip(context_path:str)->string effects {alloc} {
+  let size=str.len(context_path)
+  let tail=str.len(context_suffix())
+  if size>tail and text.ends_with(context_path,context_suffix()){
+    return text.copy(str.slice(context_path,0,size-tail))
+  }
+  text.copy(context_path)
+}
+
+// The link of a continued job (its context artifact and frames); none when the job is not a valid continuation.
+pub fn make_link(context_path:str,context_frames:u64)->option<Link> effects {alloc} {
+  if str.len(context_path)==0 or head_latents(context_frames)==0{return option.none()}
+  option.some(Link{previous:previous_clip(context_path),context_frames:context_frames})
+}
+
+// ---- Saved record: the "h3_continuation" object of a clip's parameter file ----
+pub fn key_name()->str effects {} { "h3_continuation" }
+
+pub fn write_link(writer:ref<codec.Writer>,link:ref<Link>)->unit effects {alloc} {
+  codec.key(writer,key_name())
+  codec.begin_object(writer)
+  codec.field_text(writer,"previous_clip",struct.borrow(link,field=previous))
+  codec.field_u64(writer,"context_frames",link.context_frames)
+  codec.field_u64(writer,"head_latents",head_latents(link.context_frames))
+  codec.end_object(writer)
+}
+
+// The link saved in a parameter file; none when there is none or it is not valid.
+pub fn parse_link(source:str)->option<Link> effects {alloc} {
+  var document:json.Document=match json.parse(source){ok(value)=>value,err(_)=>{return option.none()},}
+  let object:u64=match json.get(document,json.root(),key_name()){some(value)=>value,none=>{return option.none()},}
+  let previous:string=match json.get(document,object,"previous_clip"){
+    some(i)=>match json.as_string(document,i){some(v)=>v,none=>string.new()},none=>string.new()}
+  let frames:u64=match json.get(document,object,"context_frames"){
+    some(i)=>match json.as_u64(document,i){some(v)=>v,none=>0},none=>0}
+  if str.len(str.view(previous))==0 or head_latents(frames)==0{return option.none()}
+  option.some(Link{previous:previous,context_frames:frames})
+}
+
+pub fn sidecar_of(clip:str)->string effects {alloc} { text.concat(clip,".json") }
+
+fn read_link_of(clip:str)->option<Link> effects {alloc,fs.read} {
+  match files.read_text(str.view(sidecar_of(clip))){ok(found)=>parse_link(str.view(found)),err(_)=>option.none()}
+}
+
+fn exists(filename:str)->bool effects {alloc,fs.meta} {
+  match files.is_file(filename){ok(found)=>found,err(_)=>false}
+}
+
+// The file to upscale for a previous clip: an upscaled take keeps its un-upscaled generation beside it
+// ("<clip>.pre-h3up.mp4"); that is the one to chain, never an already upscaled file.
+pub fn chain_source(previous:str)->string effects {alloc,fs.meta} {
+  let original=text.concat(previous,pre_upscale_suffix())
+  if exists(str.view(original)){return original}
+  text.copy(previous)
+}
+
+// The clips of the chain that ends in `last` (the clip just generated), in playing order. `link` is the last clip's
+// own link; each earlier clip's link is read from its saved parameter file. A link whose previous file is missing
+// ends the chain there as a plain cut. At most max_clips() clips.
+pub fn collect(last:str,link:option<Link> own)->array<Entry> effects {alloc,fs.read,fs.meta} {
+  var reversed:array<Entry> = []
+  var source:string=text.copy(last)
+  var current:option<Link>=link
+  loop{
+    if array.len(reversed)>=max_clips(){break}
+    match current{
+      some(found)=>{
+        let before=chain_source(str.view(found.previous))
+        if not exists(str.view(before)){
+          array.push(reversed,Entry{source:source,context_frames:0})
+          break}
+        array.push(reversed,Entry{source:source,context_frames:found.context_frames})
+        current=read_link_of(str.view(found.previous))
+        source=before
+      },
+      none=>{
+        array.push(reversed,Entry{source:source,context_frames:0})
+        break},
+    }
+  }
+  var ordered:array<Entry> = []
+  var at:u64=array.len(reversed)
+  loop{
+    if at==0{break}
+    at=at-1
+    let item=array.borrow(reversed,at)
+    array.push(ordered,Entry{source:text.copy(str.view(struct.borrow(item,field=source))),
+      context_frames:item.context_frames})
+  }
+  ordered
+}
+
+// The head (latents) of every clip of the chain. `file_frames[k]` is the frame count of clip k's own file,
+// `contexts[k]` the frames clip k continued from clip k-1 (0 = plain cut). Clip k gets head_latents(contexts[k])
+// only when it can be locked exactly: clip k-1, as it enters the chain (its file plus the context frames it was
+// given, if any), must end on the 17n+5 grid and be at least as long as the context. Otherwise the cut stays plain
+// (head 0) and the clip enters the chain as its own file. The first clip's head is always 0.
+pub fn heads(file_frames:view<u64>,contexts:view<u64>)->array<u64> effects {alloc} {
+  var out:array<u64> = []
+  var previous_frames:u64=0
+  var at:u64=0
+  loop{
+    if at>=view.len(file_frames){break}
+    let context:u64=if at<view.len(contexts){view.get(contexts,at)}else{0}
+    let head:u64=if at>0 and on_grid(previous_frames) and previous_frames>=context{head_latents(context)}else{0}
+    array.push(out,head)
+    previous_frames=view.get(file_frames,at)+(if head>0{context}else{0})
+    at=at+1
+  }
+  out
+}
+
+// Why clip k joins as a plain cut although a link was recorded, for the status line; empty when it does not.
+pub fn plain_reason(contexts:view<u64>,heads:view<u64>,at:u64)->string effects {alloc} {
+  if at==0 or at>=view.len(contexts) or view.get(contexts,at)==0 or view.get(heads,at)!=0{return string.new()}
+  text.concat("Upscale chain: the join before clip ",str.view(text.concat(str.view(string.from_int(at+1)),
+    " is a plain cut (the clip before it is not 17n+5 frames long)")))
+}

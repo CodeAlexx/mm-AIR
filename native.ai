@@ -22,6 +22,7 @@ import "native_seed.ai" as seed
 import "native_view.ai" as presenter
 import std.inference.h3.request as h3
 import "parameters.ai" as parameters
+import "h3_chain_link.ai" as chain_link
 import "library.ai" as library
 import "movie_project.ai" as movie
 import "native_movie.ai" as movie_view
@@ -466,7 +467,14 @@ pub fn main(args:view<str>)->i32 effects {alloc,env,ffi,fs.read,fs.meta,fs.write
           let output_frames=movie.output_frames(shot)
           match generation.enable_motion_context(work,struct.borrow(shot,field=continue_from),
               shot.motion_context_frames,output_frames){
-            ok(_)=>{},err(problem)=>{let _=channel.close(receiver)
+            ok(_)=>{
+              // record which clip this take continued (h3_chain_link.ai) in its saved parameters
+              running_parameters=match parameters.encode_h3_linked(proposed,loras,option.none(),
+                  chain_link.make_link(struct.borrow(shot,field=continue_from),shot.motion_context_frames)){
+                ok(value)=>value,err(problem)=>{let _=channel.close(receiver)
+                  w.set_text(ui,w.find(ui,20),problem)
+                  continue},}
+            },err(problem)=>{let _=channel.close(receiver)
               w.set_text(ui,w.find(ui,20),problem)
               continue},}
         }

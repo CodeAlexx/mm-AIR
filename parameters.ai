@@ -3,6 +3,7 @@ module app.mm_air.parameters
 import std.codec as codec
 import std.json as json
 import std.text as text
+import "h3_chain_link.ai" as chain_link
 import std.math as math
 import std.path as path
 import std.inference.h3.request as h3
@@ -1147,6 +1148,14 @@ pub fn encode_h3(request: ref<h3.Request>, loras: ref<array<LoraEntry>>)
 
 pub fn encode_h3_upscale(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, upscale: option<UpscaleParams>)
     -> result<string,string> effects {alloc} {
+  encode_h3_linked(request,loras,upscale,option.none())
+}
+
+// As encode_h3_upscale, plus the continuation link of a continued Movie take (see h3_chain_link.ai); with none the
+// text is identical to encode_h3_upscale's.
+pub fn encode_h3_linked(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, upscale: option<UpscaleParams>,
+    link: option<chain_link.Link> own)
+    -> result<string,string> effects {alloc} {
   try validate_loras(loras)
   var out: codec.Writer = codec.writer()
   codec.begin_object(out)
@@ -1192,6 +1201,10 @@ pub fn encode_h3_upscale(request: ref<h3.Request>, loras: ref<array<LoraEntry>>,
       codec.field_bool(out,"chain",chosen.chain)
       codec.end_object(out)
     },
+    none => {},
+  }
+  match link {
+    some(held) => { chain_link.write_link(out,held) },
     none => {},
   }
   codec.end_object(out)

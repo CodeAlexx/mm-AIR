@@ -1,0 +1,120 @@
+// CPU test of the continued-clip link for "Upscale chain": head computation, the saved record and chain collection.
+module app.mm_air.tests.h3_chain_link
+import "../h3_chain_link.ai" as link
+import "../parameters.ai" as parameters
+import std.codec as codec
+import std.files as files
+import std.path as path
+import std.system as system
+import std.text as text
+import std.inference.h3.request as h3
+
+fn expect(ok:bool,what:str)->unit effects{alloc,io.write}{
+  if not ok{io.ewrite(text.concat("FAIL ",text.concat(what,"\n")))
+    panic "h3 chain link check failed"}
+}
+
+fn heads_of(frames:array<u64>,contexts:array<u64>)->array<u64> effects{alloc}{
+  link.heads(array.view(frames),array.view(contexts))
+}
+
+fn same(found:array<u64>,wanted:array<u64>)->bool effects{}{
+  if array.len(found)!=array.len(wanted){return false}
+  var at:u64=0
+  loop{if at>=array.len(found){break}
+    if array.get(found,at)!=array.get(wanted,at){return false}
+    at=at+1}
+  true
+}
+
+fn touch(name:str)->unit effects{alloc,fs.write}{
+  let _=files.write_text(name,"x")
+}
+
+pub fn main(args:view<str>)->i32 effects{alloc,env,io.write,fs.read,fs.write,fs.meta}{
+  // The context lengths MM-Air offers: 5 / 22 / 39 frames = 2 / 7 / 12 latents; anything else is no link.
+  expect(link.head_latents(5)==2 and link.head_latents(22)==7 and link.head_latents(39)==12,"head latents")
+  expect(link.head_latents(0)==0 and link.head_latents(17)==0 and link.head_latents(23)==0,"invalid context")
+  expect(link.on_grid(5) and link.on_grid(22) and link.on_grid(124) and not link.on_grid(120) and not link.on_grid(4),
+    "17n+5 grid")
+  expect(str.view(link.previous_clip("/a/take.mp4.airh3ctx"))=="/a/take.mp4","previous clip from the context file")
+  expect(str.view(link.previous_clip("/a/take.mp4"))=="/a/take.mp4","a non-context path is kept")
+  expect(not option.is_some(link.make_link("",22)) and not option.is_some(link.make_link("/a/t.mp4.airh3ctx",21)),
+    "no link without a context file or with a bad length")
+
+  // heads: two continued clips on the grid lock at both cuts.
+  expect(same(heads_of([124,102,102],[0,22,22]),[0,7,7]),"two locked cuts")
+  // The first clip never has a head, whatever was recorded.
+  expect(same(heads_of([124],[22]),[0]),"first clip")
+  // A previous clip off the grid (120) cannot be locked: plain cut.
+  expect(same(heads_of([120,102],[0,22]),[0,0]),"previous off grid")
+  // No context recorded (or the list is short): plain cuts, the old behaviour.
+  expect(same(heads_of([124,102,102],[]),[0,0,0]),"no contexts")
+  expect(same(heads_of([124,102],[0,0]),[0,0]),"zero context")
+  // An invalid context length is a plain cut.
+  expect(same(heads_of([124,102],[0,10]),[0,0]),"invalid length")
+  // The other two context lengths.
+  expect(same(heads_of([124,119],[0,5]),[0,2]),"5 frames")
+  expect(same(heads_of([124,119],[0,39]),[0,12]),"39 frames")
+  // A cut that fell back to plain enters the chain as its own file: 110 is off the grid so the next cut is plain too,
+  // while a plain 124-frame clip in the middle locks the cut after it.
+  expect(same(heads_of([124,110,124,102],[0,22,22,22]),[0,7,0,7]),"fallback keeps the file length")
+  // A locked clip enters as file + context: 102 + 22 = 124 is on the grid, so the next cut locks; 100 + 22 does not.
+  expect(same(heads_of([124,100,102],[0,22,22]),[0,7,0]),"entered length decides the next cut")
+
+  // The saved record: written into a parameter file, read back, and an unlinked file reads as none.
+  var refs:array<string> = []
+  var request=h3.request("a continued take",0,0,2,h3.projection_exact_bf16(),h3.projection_row_scaled_int8(),2,7,6,
+    refs,"/tmp/mm-air-link.mp4")
+  match h3.set_geometry(request,512,512,124.0/24.0){ok(_)=>{},err(_)=>{expect(false,"geometry")},}
+  var loras:array<parameters.LoraEntry> = []
+  let plain=match parameters.encode_h3(request,loras){ok(value)=>value,err(_)=>{return 2},}
+  let same_plain=match parameters.encode_h3_linked(request,loras,option.none(),option.none()){
+    ok(value)=>value,err(_)=>{return 3},}
+  expect(str.view(plain)==str.view(same_plain),"no link leaves the parameter text unchanged")
+  expect(not option.is_some(link.parse_link(str.view(plain))),"an unlinked file has no link")
+  let linked=match parameters.encode_h3_linked(request,loras,option.none(),
+      link.make_link("/clips/one.mp4.airh3ctx",22)){ok(value)=>value,err(_)=>{return 4},}
+  expect(text.contains(str.view(linked),"\"h3_continuation\""),"the link is in the saved parameters")
+  let found=match link.parse_link(str.view(linked)){some(value)=>value,none=>{expect(false,"link parsed")
+    return 5},}
+  expect(str.view(found.previous)=="/clips/one.mp4" and found.context_frames==22,"link round trip")
+  expect(match parameters.decode_h3(str.view(linked)){ok(_)=>true,err(_)=>false},"Reuse still reads a linked file")
+  let bad="{\"h3_continuation\":{\"previous_clip\":\"/x.mp4\",\"context_frames\":21}}"
+  expect(not option.is_some(link.parse_link(bad)),"a link with a bad context length is ignored")
+  expect(not option.is_some(link.parse_link("not json")),"not json")
+
+  // collect: walks the saved links back to the first clip, preferring the un-upscaled file of an upscaled take.
+  let root=path.join(system.temp_directory(),text.concat("mm-air-link-test-",str.view(string.from_int(7))))
+  let _=files.remove(str.view(root))
+  match files.mkdirs(str.view(root)){ok(_)=>{},err(_)=>{return 6},}
+  let first=path.join(str.view(root),"a.mp4")
+  let second=path.join(str.view(root),"b.mp4")
+  let third=path.join(str.view(root),"c.mp4")
+  touch(str.view(first))
+  touch(str.view(second))
+  touch(str.view(third))
+  touch(str.view(text.concat(str.view(first),link.pre_upscale_suffix())))
+  // b continued a with 22 frames; its parameter file says so. c (the clip just generated) continued b with 5.
+  var b_parameters=match parameters.encode_h3_linked(request,loras,option.none(),
+      link.make_link(str.view(text.concat(str.view(first),link.context_suffix())),22)){ok(value)=>value,err(_)=>{return 7},}
+  match files.write_text(str.view(link.sidecar_of(str.view(second))),str.view(b_parameters)){ok(_)=>{},err(_)=>{return 8},}
+  var chain=link.collect(str.view(third),link.make_link(str.view(text.concat(str.view(second),link.context_suffix())),5))
+  expect(array.len(chain)==3,"three clips")
+  expect(str.view(struct.borrow(array.borrow(chain,0),field=source))==
+    str.view(text.concat(str.view(first),link.pre_upscale_suffix())),"the first clip is the un-upscaled file")
+  expect(array.borrow(chain,0).context_frames==0 and array.borrow(chain,1).context_frames==22 and
+    array.borrow(chain,2).context_frames==5,"contexts follow the links")
+  expect(str.view(struct.borrow(array.borrow(chain,1),field=source))==str.view(second) and
+    str.view(struct.borrow(array.borrow(chain,2),field=source))==str.view(third),"order")
+  // A link to a missing clip ends the chain at the clip itself as a plain start.
+  let missing=path.join(str.view(root),"gone.mp4")
+  var alone=link.collect(str.view(third),link.make_link(str.view(text.concat(str.view(missing),link.context_suffix())),22))
+  expect(array.len(alone)==1 and array.borrow(alone,0).context_frames==0,"missing previous clip")
+  // No link: just the clip.
+  var single=link.collect(str.view(third),option.none())
+  expect(array.len(single)==1,"no link")
+  let _=files.remove(str.view(root))
+  io.write("MM-Air H3 chain link PASS\n")
+  0
+}
