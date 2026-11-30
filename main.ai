@@ -8272,7 +8272,7 @@ pub fn main(args: view<str>) -> i32
                 movie_render_all=false
                 continue}
               prompt=movie.compile_project_prompt(movie_state,movie_state.selected_shot)
-              movie_motion_context=string.copy(struct.borrow(shot,field=continue_from))
+              movie_motion_context=chain_link.resolve_context(struct.borrow(shot,field=continue_from))
               movie_motion_context_frames=shot.motion_context_frames
               movie_motion_output_frames=movie.output_frames(shot)
               width=shot.width

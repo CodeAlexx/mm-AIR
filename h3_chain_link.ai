@@ -24,6 +24,13 @@ pub fn context_suffix()->str effects {} { ".airh3ctx" }
 
 pub fn pre_upscale_suffix()->str effects {} { ".pre-h3up.mp4" }
 
+// The other "after generation" post-processes (SeedVR2, RelayVSR) keep a take's own generation under these names. For
+// each of the three the take's file is the processed result, "<take><suffix>" its generation, and the latent context
+// the generator wrote is "<take><suffix>.airh3ctx".
+pub fn pre_seedvr2_suffix()->str effects {} { ".pre-seedvr2.mp4" }
+
+pub fn pre_relayvsr_suffix()->str effects {} { ".pre-relayvsr.mp4" }
+
 pub fn max_clips()->u64 effects {} { 64 }
 
 // Latents shared by a continued clip: 5 frames = 2, 22 = 7, 39 = 12. 0 for any other value (no valid link).
@@ -34,14 +41,56 @@ pub fn head_latents(context_frames:u64)->u64 effects {} {
 // 17n+5 pixel frames: the only length whose end is a latent boundary, so a following head lines up exactly.
 pub fn on_grid(frames:u64)->bool effects {} { frames>=5 and (frames-5)%17==0 }
 
-// The clip a context artifact belongs to: the artifact is "<clip>.airh3ctx".
+// The clip a context artifact belongs to: the artifact is "<clip>.airh3ctx", or "<clip><pre suffix>.airh3ctx" for a
+// post-processed take. The link names the take's own file, whose parameter file ("<clip>.json") holds its own link.
 pub fn previous_clip(context_path:str)->string effects {alloc} {
-  let size=str.len(context_path)
-  let tail=str.len(context_suffix())
-  if size>tail and text.ends_with(context_path,context_suffix()){
-    return text.copy(str.slice(context_path,0,size-tail))
-  }
+  match without(context_path,context_suffix()){some(generation)=>take_of(str.view(generation)),none=>text.copy(context_path),}
+}
+
+fn without(name:str,suffix:str)->option<string> effects {alloc} {
+  let size=str.len(name)
+  let tail=str.len(suffix)
+  if size>tail and text.ends_with(name,suffix){return option.some(text.copy(str.slice(name,0,size-tail)))}
+  option.none()
+}
+
+// A take's own file from the file of its generation: "<take><pre suffix>" -> "<take>"; any other name is kept.
+pub fn take_of(generation:str)->string effects {alloc} {
+  match without(generation,pre_upscale_suffix()){some(take)=>{return take},none=>{},}
+  match without(generation,pre_seedvr2_suffix()){some(take)=>{return take},none=>{},}
+  match without(generation,pre_relayvsr_suffix()){some(take)=>{return take},none=>{},}
+  text.copy(generation)
+}
+
+// The latent context of the finished take `take` (its file), for "Continue selected take": "<take>.airh3ctx", or, for
+// a take an "after generation" post-process replaced, the one beside its generation. When there is none the plain
+// name is returned and the continuation reports it missing.
+pub fn context_for(take:str)->string effects {alloc,fs.meta} {
+  let direct=text.concat(take,context_suffix())
+  if exists(str.view(direct)){return direct}
+  let after_h3up=generation_context(take,pre_upscale_suffix())
+  if exists(str.view(after_h3up)){return after_h3up}
+  let after_seedvr2=generation_context(take,pre_seedvr2_suffix())
+  if exists(str.view(after_seedvr2)){return after_seedvr2}
+  let after_relayvsr=generation_context(take,pre_relayvsr_suffix())
+  if exists(str.view(after_relayvsr)){return after_relayvsr}
+  direct
+}
+
+// The context a continuation shot names, found again when that file is not there: a shot made from an upscaled or
+// restored take before context_for existed names "<take>.airh3ctx", but the generator wrote the context beside the
+// take's own generation. An existing file, or a name that is not a context artifact, is kept as it is.
+pub fn resolve_context(context_path:str)->string effects {alloc,fs.meta} {
+  if exists(context_path) or not text.ends_with(context_path,context_suffix()){return text.copy(context_path)}
+  let found=context_for(str.view(previous_clip(context_path)))
+  if exists(str.view(found)){return found}
   text.copy(context_path)
+}
+
+fn generation_context(take:str,suffix:str)->string effects {alloc} {
+  var out:string=text.concat(take,suffix)
+  string.append(out,context_suffix())
+  out
 }
 
 // The link of a continued job (its context artifact and frames); none when the job is not a valid continuation.
@@ -84,11 +133,17 @@ fn exists(filename:str)->bool effects {alloc,fs.meta} {
   match files.is_file(filename){ok(found)=>found,err(_)=>false}
 }
 
-// The file to upscale for a previous clip: an upscaled take keeps its un-upscaled generation beside it
-// ("<clip>.pre-h3up.mp4"); that is the one to chain, never an already upscaled file.
+// The file to upscale for a previous clip: a post-processed take keeps its own generation beside it
+// ("<clip>.pre-h3up.mp4", ".pre-seedvr2.mp4" or ".pre-relayvsr.mp4"); that is the one to chain, never an already
+// processed file.
 pub fn chain_source(previous:str)->string effects {alloc,fs.meta} {
-  let original=text.concat(previous,pre_upscale_suffix())
-  if exists(str.view(original)){return original}
+  let take=take_of(previous)
+  let after_h3up=text.concat(str.view(take),pre_upscale_suffix())
+  if exists(str.view(after_h3up)){return after_h3up}
+  let after_seedvr2=text.concat(str.view(take),pre_seedvr2_suffix())
+  if exists(str.view(after_seedvr2)){return after_seedvr2}
+  let after_relayvsr=text.concat(str.view(take),pre_relayvsr_suffix())
+  if exists(str.view(after_relayvsr)){return after_relayvsr}
   text.copy(previous)
 }
 

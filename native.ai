@@ -465,12 +465,13 @@ pub fn main(args:view<str>)->i32 effects {alloc,env,ffi,fs.read,fs.meta,fs.write
         var shot=movie.snapshot_shot(movie_state,movie_state.selected_shot)
         if struct.borrow(shot,field=continue_from)!=""{
           let output_frames=movie.output_frames(shot)
-          match generation.enable_motion_context(work,struct.borrow(shot,field=continue_from),
+          let context_path=chain_link.resolve_context(struct.borrow(shot,field=continue_from))
+          match generation.enable_motion_context(work,str.view(context_path),
               shot.motion_context_frames,output_frames){
             ok(_)=>{
               // record which clip this take continued (h3_chain_link.ai) in its saved parameters
               running_parameters=match parameters.encode_h3_linked(proposed,loras,option.none(),
-                  chain_link.make_link(struct.borrow(shot,field=continue_from),shot.motion_context_frames)){
+                  chain_link.make_link(str.view(context_path),shot.motion_context_frames)){
                 ok(value)=>value,err(problem)=>{let _=channel.close(receiver)
                   w.set_text(ui,w.find(ui,20),problem)
                   continue},}

@@ -12,6 +12,7 @@ import std.text as text
 import std.system as system
 import std.inference.h3.request as h3
 import "movie_join_audio.ai" as join_timing
+import "h3_chain_link.ai" as chain_link
 
 pub type Take=struct{output:string,state:string,seed:u64}
 pub type Character=struct{id:u64,name:string,role:string,identity:string,image:string}
@@ -951,7 +952,7 @@ pub fn resolution_for_aspect(presets:ref<h3.Presets>,width:u64,height:u64)->u32 
 }
 
 pub fn create_continuation(project:ref<Project>,source_index:u64)->result<unit,string>
-    effects{alloc}{
+    effects{alloc,fs.meta}{
   var source=snapshot_shot(project,source_index)
   let take_index:u64=cast.wrap(source.selected_take)
   if source.selected_take<0 or take_index>=array.len(struct.borrow(source,field=takes)){
@@ -965,7 +966,8 @@ pub fn create_continuation(project:ref<Project>,source_index:u64)->result<unit,s
   let continuation=array.borrow(struct.borrow(project,field=shots),project.selected_shot)
   let _=ref.swap(struct.borrow(continuation,field=title),text.concat(str.view(source_title)," · continuation"))
   let _=ref.swap(struct.borrow(continuation,field=brief),string.copy("Continue the same scene naturally. Preserve identity, wardrobe, environment, screen direction, motion, lighting, synchronized sound, and story state."))
-  let context_path=text.concat(str.view(source_path),".airh3ctx")
+  // An upscaled / restored take's context is beside its own generation (h3_chain_link.context_for).
+  let context_path=chain_link.context_for(str.view(source_path))
   let _=ref.swap(struct.borrow(continuation,field=continue_from),context_path)
   struct.set(continuation,source.duration,field=duration)
   struct.set(continuation,source.width,field=width)

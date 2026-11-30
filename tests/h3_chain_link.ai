@@ -31,6 +31,18 @@ fn touch(name:str)->unit effects{alloc,fs.write}{
   let _=files.write_text(name,"x")
 }
 
+// Empties and removes the test folder (files.remove removes only an empty folder), so a rerun starts clean.
+fn clear(root:str)->unit effects{alloc,fs.meta,fs.write}{
+  var names=match files.list_dir(root){ok(value)=>value,err(_)=>array.new(),}
+  var i:u64=0
+  loop{if i>=array.len(names){break}
+    let name=array.borrow(names,i)
+    let full=if path.is_absolute(name){string.copy(name)}else{path.join(root,name)}
+    let _=files.remove(str.view(full))
+    i=i+1}
+  let _=files.remove(root)
+}
+
 pub fn main(args:view<str>)->i32 effects{alloc,env,io.write,fs.read,fs.write,fs.meta}{
   // The context lengths MM-Air offers: 5 / 22 / 39 frames = 2 / 7 / 12 latents; anything else is no link.
   expect(link.head_latents(5)==2 and link.head_latents(22)==7 and link.head_latents(39)==12,"head latents")
@@ -39,6 +51,11 @@ pub fn main(args:view<str>)->i32 effects{alloc,env,io.write,fs.read,fs.write,fs.
     "17n+5 grid")
   expect(str.view(link.previous_clip("/a/take.mp4.airh3ctx"))=="/a/take.mp4","previous clip from the context file")
   expect(str.view(link.previous_clip("/a/take.mp4"))=="/a/take.mp4","a non-context path is kept")
+  expect(str.view(link.previous_clip("/a/take.mp4.pre-h3up.mp4.airh3ctx"))=="/a/take.mp4" and
+    str.view(link.previous_clip("/a/take.mp4.pre-seedvr2.mp4.airh3ctx"))=="/a/take.mp4" and
+    str.view(link.previous_clip("/a/take.mp4.pre-relayvsr.mp4.airh3ctx"))=="/a/take.mp4",
+    "a post-processed take's context links the take's own file")
+  expect(str.view(link.take_of("/a/take.mp4"))=="/a/take.mp4","a take's file is its own")
   expect(not option.is_some(link.make_link("",22)) and not option.is_some(link.make_link("/a/t.mp4.airh3ctx",21)),
     "no link without a context file or with a bad length")
 
@@ -86,7 +103,7 @@ pub fn main(args:view<str>)->i32 effects{alloc,env,io.write,fs.read,fs.write,fs.
 
   // collect: walks the saved links back to the first clip, preferring the un-upscaled file of an upscaled take.
   let root=path.join(system.temp_directory(),text.concat("mm-air-link-test-",str.view(string.from_int(7))))
-  let _=files.remove(str.view(root))
+  clear(str.view(root))
   match files.mkdirs(str.view(root)){ok(_)=>{},err(_)=>{return 6},}
   let first=path.join(str.view(root),"a.mp4")
   let second=path.join(str.view(root),"b.mp4")
@@ -111,10 +128,36 @@ pub fn main(args:view<str>)->i32 effects{alloc,env,io.write,fs.read,fs.write,fs.
   let missing=path.join(str.view(root),"gone.mp4")
   var alone=link.collect(str.view(third),link.make_link(str.view(text.concat(str.view(missing),link.context_suffix())),22))
   expect(array.len(alone)==1 and array.borrow(alone,0).context_frames==0,"missing previous clip")
+  // Continue selected take: the context of an upscaled take is beside its generation; of a plain take beside it.
+  let upscaled=path.join(str.view(root),"up.mp4")
+  touch(str.view(upscaled))
+  let beside_generation=text.concat(str.view(text.concat(str.view(upscaled),link.pre_upscale_suffix())),link.context_suffix())
+  expect(str.view(link.context_for(str.view(upscaled)))==str.view(text.concat(str.view(upscaled),link.context_suffix())),
+    "no context file: the plain name (reported missing)")
+  touch(str.view(beside_generation))
+  expect(str.view(link.context_for(str.view(upscaled)))==str.view(beside_generation),"upscaled take")
+  let restored=path.join(str.view(root),"vsr.mp4")
+  let beside_restored=text.concat(str.view(text.concat(str.view(restored),link.pre_relayvsr_suffix())),link.context_suffix())
+  touch(str.view(beside_restored))
+  expect(str.view(link.context_for(str.view(restored)))==str.view(beside_restored),"restored take")
+  touch(str.view(text.concat(str.view(first),link.context_suffix())))
+  expect(str.view(link.context_for(str.view(first)))==str.view(text.concat(str.view(first),link.context_suffix())),
+    "a take's own context wins")
+  // A shot made before context_for names "<take>.airh3ctx" of the upscaled take: found again beside its generation.
+  let old_name=text.concat(str.view(upscaled),link.context_suffix())
+  expect(str.view(link.resolve_context(str.view(old_name)))==str.view(beside_generation),"an old shot's context is found")
+  expect(str.view(link.resolve_context(str.view(beside_generation)))==str.view(beside_generation),"an existing file is kept")
+  expect(str.view(link.resolve_context("D:/take.context.json"))=="D:/take.context.json","another name is kept")
+  let nowhere=path.join(str.view(root),"none.mp4.airh3ctx")
+  expect(str.view(link.resolve_context(str.view(nowhere)))==str.view(nowhere),"a missing context keeps its name")
+  // The link written from an upscaled take's context names the take, so its parameter file and generation are found.
+  var from_upscaled=link.collect(str.view(third),link.make_link(str.view(text.concat(
+      str.view(text.concat(str.view(second),link.pre_upscale_suffix())),link.context_suffix())),5))
+  expect(array.len(from_upscaled)==3,"chain through an upscaled take's context")
   // No link: just the clip.
   var single=link.collect(str.view(third),option.none())
   expect(array.len(single)==1,"no link")
-  let _=files.remove(str.view(root))
+  clear(str.view(root))
   io.write("MM-Air H3 chain link PASS\n")
   0
 }
