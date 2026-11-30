@@ -1013,8 +1013,9 @@ pub fn concat_entry(filename:str)->result<string,string> effects{alloc,env}{
   result.ok(text.concat("file '",text.concat(escaped,"'\n")))
 }
 
-// Audio join modes (see movie_join_audio.ai). Legacy keeps the original per-take AAC pipeline.
-// MM_AIR_MOVIE_AUDIO_JOIN = legacy (default) | continuous | softcut | soundtrack
+// Audio join modes (see movie_join_audio.ai). Legacy keeps the original per-take AAC pipeline (audio ~21 ms late,
+// drift at cuts); continuous is the default since 2026-11-29 (owner).
+// MM_AIR_MOVIE_AUDIO_JOIN = continuous (default) | legacy | softcut | soundtrack
 //   continuous  every take's audio is cut to its exact video length, the samples are joined as one
 //               PCM stream and encoded once: no gap, no encoder priming at the cuts, no drift
 //   softcut     the same plus a few-millisecond fade at both ends of every take (independent audio)
@@ -1028,7 +1029,7 @@ pub fn join_audio(mode:u32,soundtrack:str,offset:f64,fade_ms:u64)->JoinAudio eff
 }
 
 pub fn join_audio_from_env()->JoinAudio effects{alloc,env}{
-  var mode:u32=0
+  var mode:u32=join_timing.mode_continuous()
   match env.get("MM_AIR_MOVIE_AUDIO_JOIN"){
     some(name)=>{let found=join_timing.mode_from_name(name)
       if found!=99{mode=found}},
