@@ -46,6 +46,7 @@ import ".air/deps/h3_repair/analyze.ai" as repair_analysis
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
 import "h3_upscale_post.ai" as h3_upscale_post
+import "h3_chain_link.ai" as chain_link
 import "parameters.ai" as parameters
 import "face_swap.ai" as face_swap
 import "library.ai" as library
@@ -9020,7 +9021,12 @@ pub fn main(args: view<str>) -> i32
                       option.some(parameters.UpscaleParams {kind:h3up_kind,scale:h3up_scale,tier:h3up_tier,
                         chain:h3up_chain})
                     } else { option.none() }
-                  running_parameters = match parameters.encode_h3_upscale(request,generate_loras,upscale_choice) {
+                  // A continued Movie take records which clip it continued and with how many context frames,
+                  // so "Upscale chain" can lock the cut (h3_chain_link.ai).
+                  let continuation: option<chain_link.Link> = if id=="queue_take" {
+                      chain_link.make_link(str.view(movie_motion_context),movie_motion_context_frames)
+                    } else { option.none() }
+                  running_parameters = match parameters.encode_h3_linked(request,generate_loras,upscale_choice,continuation) {
                     ok(value) => value,
                     err(message) => { let _ = desk.set_text(session, "status", message)
                       continue },
