@@ -182,6 +182,32 @@ assert pi_h3.get("class") == "GtkCheckButton"
 assert pi_h3.find("property[@name='active']") is None
 assert tree.find(".//object[@id='gen_pi_h3_steps']/property[@name='selected']").text == "0"
 assert 'if pi_h3_request {pi_h3_profile} else {profile_index}' in main
+
+# Text encoder choice of H3 Base text to video: the 32B encoder is the default; the key strength starts at 1.
+text_encoder = tree.find(".//object[@id='gen_text_encoder']")
+assert text_encoder.get("class") == "GtkDropDown"
+assert text_encoder.find("property[@name='selected']").text == "0"
+assert [item.text for item in tree.find(".//object[@id='h3_text_encoder_list']/items")] == ["Qwen3-VL 32B", "Plato's Key"]
+assert tree.find(".//object[@id='gen_text_key_strength_adjustment']/property[@name='value']").text == "1"
+assert tree.find(".//object[@id='gen_text_key_strength']") is not None
+for row in (44, 45):
+    assert tree.find(f".//object[@id='settings_path_{row}']") is not None
+    assert tree.find(f".//object[@id='settings_browse_{row}']") is not None
+assert 'parameters.encode_h3_text(request,generate_loras,text_key_request,text_key_strength)' in main
+# H3-Image reference pack: no pack chosen at first, strength 1, Clear and Strength unusable until a pack is chosen.
+assert tree.find(".//object[@id='gen_h3image_pack_group_expander']/property[@name='label']").text == "Reference pack"
+assert tree.find(".//object[@id='gen_h3image_pack_name']/property[@name='label']").text == "None"
+assert tree.find(".//object[@id='gen_h3image_pack_choose']/property[@name='label']").text == "Choose"
+assert tree.find(".//object[@id='gen_h3image_pack_clear']/property[@name='sensitive']").text == "false"
+assert tree.find(".//object[@id='gen_h3image_pack_strength']/property[@name='sensitive']").text == "false"
+pack_strength = tree.find(".//object[@id='gen_h3image_pack_strength_adjustment']")
+assert pack_strength.find("property[@name='lower']").text == "0" and pack_strength.find("property[@name='upper']").text == "1"
+assert pack_strength.find("property[@name='value']").text == "1"
+assert 'struct.set(request,generate_pack_strength,field=pack_strength)' in main
+assert tree.find(".//object[@id='gen_h3image_pack_make']/property[@name='label']").text == "Make from pictures"
+assert 'task.spawn(work,fn=h3image.make_pack)' in main
+assert 'array.push(form.packs,wanted)' in (ROOT / "h3image.ai").read_text()
+assert 'generation.enable_text_key(job, text_key_strength)' in main
 assert 'generation.schedule_of(h3_presets, request.profile)' in main
 
 # Qwen edit must expose the creator-supported ordered 1..10 source path and

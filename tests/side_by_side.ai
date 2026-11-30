@@ -1,0 +1,161 @@
+// Side-by-side export keeps every result frame (no -shortest), with audio slightly short, exact, long or
+// absent, frame counts on and off the 8-frame grid, and a source that is shorter or longer than the result.
+module app.mm_air.tests.side_by_side
+import "../side_by_side.ai" as sbs
+import std.files as files
+import std.path as path
+import std.process as proc
+import std.text as text
+import std.system as system
+
+fn num(value: u64) -> string effects {alloc} { string.from_int(value) }
+
+fn say(line: str) -> unit effects {io.write} {
+  io.write(line)
+  io.write("\n")
+}
+
+fn ffmpeg(arguments: array<string> own) -> bool effects {process} {
+  match proc.check(arguments) { ok(_) => true, err(_) => false }
+}
+
+// A 24 fps result clip of `frames` frames; audio_ms 0 = no audio, else a sine of that many milliseconds.
+fn make_result(file: str, frames: u64, audio_ms: u64) -> bool effects {alloc, process} {
+  var a: array<string> = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+    text.concat("testsrc2=size=160x96:rate=24:duration=", str.view(num(frames)))]
+  if audio_ms > 0 {
+    array.push(a, "-f")
+    array.push(a, "lavfi")
+    array.push(a, "-t")
+    array.push(a, text.concat(str.view(num(audio_ms)), "ms"))
+    array.push(a, "-i")
+    array.push(a, "sine=frequency=440:sample_rate=48000")
+    array.push(a, "-c:a")
+    array.push(a, "aac")
+  }
+  array.push(a, "-frames:v")
+  array.push(a, num(frames))
+  array.push(a, "-c:v")
+  array.push(a, "libx264")
+  array.push(a, "-pix_fmt")
+  array.push(a, "yuv420p")
+  array.push(a, text.copy(file))
+  ffmpeg(a)
+}
+
+fn make_source(file: str, frames: u64) -> bool effects {alloc, process} {
+  ffmpeg(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+    text.concat("testsrc=size=128x128:rate=30:duration=", str.view(num(frames))), "-frames:v", num(frames),
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", text.copy(file)])
+}
+
+// Audio stream duration in microseconds (0 = no audio stream).
+fn audio_us(file: str, probe: str) -> u64 effects {alloc, fs.meta, fs.read, fs.write, process} {
+  if not ffmpeg(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
+      "-of", "csv=p=0", "-o", text.copy(probe), text.copy(file)]) { return 0 }
+  let answer: string = match files.read_text(probe) { ok(v) => v, err(_) => { return 0 } }
+  let _ = files.remove(probe)
+  var parts: array<string> = text.split(str.view(text.trim(str.view(answer))), ".")
+  if array.len(parts) == 0 { return 0 }
+  let whole: u64 = match text.parse_u64(str.view(array.borrow(parts, 0))) { some(v) => v, none => { return 0 } }
+  var frac: u64 = 0
+  if array.len(parts) == 2 {
+    var digits: string = string.copy(str.view(array.borrow(parts, 1)))
+    loop {
+      if str.len(str.view(digits)) >= 6 { break }
+      string.append(digits, "0")
+    }
+    match text.parse_u64(str.view(digits)) { some(v) => { frac = v }, none => {} }
+  }
+  whole * 1000000 + frac
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  var passed: u64 = 0
+  var failed: u64 = 0
+  // parse_probe: field order and junk
+  match sbs.parse_probe("24/1,121\n") {
+    some(v) => if v.frames == 121 and v.fps_num == 24 and v.fps_den == 1 { passed = passed + 1 } else { failed = failed + 1 },
+    none => { failed = failed + 1 },
+  }
+  match sbs.parse_probe("117,30000/1001") {
+    some(v) => if v.frames == 117 and v.fps_num == 30000 and v.fps_den == 1001 { passed = passed + 1 } else { failed = failed + 1 },
+    none => { failed = failed + 1 },
+  }
+  match sbs.parse_probe("N/A") { some(_) => { failed = failed + 1 }, none => { passed = passed + 1 } }
+
+  let root: string = path.join(system.temp_directory(), text.concat("mm-air-sbs-test-", str.view(num(time.monotonic_ns()))))
+  match files.create_dir(str.view(root)) { ok(_) => {}, err(_) => { panic "test root" } }
+  let probe: string = path.join(str.view(root), "probe.txt")
+  let counts: array<u64> = [17, 24, 121]
+  let kinds: u64 = 4
+  var ci: u64 = 0
+  loop {
+    if ci >= array.len(counts) { break }
+    let frames: u64 = array.get(counts, ci)
+    let video_ms: u64 = (frames * 1000 + 23) / 24
+    var di: u64 = 0
+    loop {
+      if di >= kinds { break }
+      // 4 ms short, exact, 1 s long, no audio
+      let audio_ms: u64 = if di == 0 { video_ms - 4 } else { if di == 1 { video_ms } else { if di == 2 { video_ms + 1000 } else { 0 } } }
+      var si: u64 = 0
+      loop {
+        if si >= 2 { break }
+        let source_frames: u64 = if si == 0 { frames / 2 + 1 } else { frames * 2 }
+        let result_file: string = path.join(str.view(root), "result.mp4")
+        let source_file: string = path.join(str.view(root), "source.mp4")
+        let out: string = path.join(str.view(root), "sbs.mp4")
+        if not make_result(str.view(result_file), frames, audio_ms) or not make_source(str.view(source_file), source_frames) {
+          panic "fixture"
+        }
+        var label: string = text.concat("frames ", str.view(num(frames)))
+        string.append(label, " audio_ms ")
+        string.append(label, str.view(num(audio_ms)))
+        string.append(label, " source ")
+        string.append(label, str.view(num(source_frames)))
+        match sbs.write(str.view(source_file), str.view(result_file), str.view(out)) {
+          ok(_) => {
+            let got: sbs.Video = match sbs.probe_video(str.view(out), str.view(probe)) { ok(v) => v, err(_) => { panic "probe" } }
+            let a: u64 = audio_us(str.view(out), str.view(probe))
+            let v_us: u64 = (frames * 1000000 + 23) / 24
+            var ok_audio: bool = true
+            if audio_ms == 0 { ok_audio = a == 0 } else {
+              // within one AAC frame (1024 samples at 48 kHz = 21.3 ms) of the video length
+              ok_audio = a + 22000 >= v_us and a <= v_us + 22000
+            }
+            if got.frames == frames and ok_audio {
+              passed = passed + 1
+              say(text.concat("ok   ", str.view(label)))
+            } else {
+              failed = failed + 1
+              var m: string = text.concat("FAIL ", str.view(label))
+              string.append(m, " -> frames ")
+              string.append(m, str.view(num(got.frames)))
+              string.append(m, " audio us ")
+              string.append(m, str.view(num(a)))
+              say(str.view(m))
+            }
+          },
+          err(message) => {
+            failed = failed + 1
+            say(text.concat(text.concat("FAIL ", str.view(label)), text.concat(" -> ", str.view(message))))
+          },
+        }
+        si = si + 1
+      }
+      di = di + 1
+    }
+    ci = ci + 1
+  }
+  let _ = files.remove(str.view(path.join(str.view(root), "result.mp4")))
+  let _ = files.remove(str.view(path.join(str.view(root), "source.mp4")))
+  let _ = files.remove(str.view(path.join(str.view(root), "sbs.mp4")))
+  let _ = files.remove(str.view(root))
+  var s: string = text.concat("summary: ", str.view(num(passed)))
+  string.append(s, " passed, ")
+  string.append(s, str.view(num(failed)))
+  string.append(s, " failed")
+  say(str.view(s))
+  if failed == 0 { 0 } else { 1 }
+}

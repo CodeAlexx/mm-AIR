@@ -150,6 +150,7 @@
       {"name": "guide-edit-generate", "entry": "tests/guide_edit_generate.ai"},
       {"name": "h3-lora-admission", "entry": "tests/h3_lora_admission.ai"},
       {"name": "h3-lora-failure", "entry": "tests/h3_lora_failure.ai"},
+      {"name": "h3-text-key-generate", "entry": "tests/h3_text_key_generate.ai"},
       {"name": "masked-reference-capture", "entry": "tests/masked_reference_capture.ai"},
       {"name": "masked-reference-generate", "entry": "tests/masked_reference_generate.ai"},
       {"name": "movie-continuation-generate", "entry": "tests/movie_continuation_generate.ai"},
@@ -169,6 +170,7 @@
       {"name": "movie-join-audio", "entry": "tests/movie_join_audio.ai"},
       {"name": "h3-chain-link", "entry": "tests/h3_chain_link.ai"},
       {"name": "audio-chop", "entry": "tests/audio_chop.ai"},
+      {"name": "side-by-side", "entry": "tests/side_by_side.ai"},
       {
         "name": "native-generate",
         "entry": "tests/native_generate.ai"
@@ -278,6 +280,7 @@
     "relayvsr_post.ai",
     "prompt_lab.ai",
     "library.ai",
+    "side_by_side.ai",
     "safe_mode.ai",
     "parameters.ai",
     "native_generate.ai",
