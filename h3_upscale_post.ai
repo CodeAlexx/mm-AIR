@@ -25,7 +25,8 @@ pub type Completed=struct {metadata:string,final_output:string}
 
 // How the cuts of a chain were joined: `locked` = joins whose shared head the upscaler held exactly (continued
 // clips, see h3_chain_link.ai); `plain` = joins recorded as continued that fell back to a plain cut.
-pub type Joins=struct {locked:u64,plain:u64}
+// keep: the frames of the joined result (the chain's length without the last clip's grid padding; 0 = unknown).
+pub type Joins=struct {locked:u64,plain:u64,keep:u64=0}
 
 pub fn default_settings()->Settings effects {} {
   Settings {kind:0,scale:1,tier:0,chain:false,preserve_audio:true}
@@ -190,6 +191,8 @@ fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<sessio
   let heads=chain_link.heads(array.view(file_frames),array.view(contexts))
   var joins=Joins{locked:0,plain:0}
   var chain:array<upscale_video.ChainClip>=array.new()
+  var grids:array<u64> = []
+  var pad:u64=0
   var entered:string=string.new()
   var entered_frames:u64=0
   at=0
@@ -207,13 +210,20 @@ fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<sessio
     }else if at>0 and wanted>0{
       joins.plain=joins.plain+1
     }
-    let grid:u64=5+17*((frames-5+8)/17)
+    // Whole H3 latents (17n+5 frames). The last clip rounds UP (the loader repeats its last frame to fill the grid)
+    // and the padding is cut off the joined result, so its final frames are kept; an earlier clip keeps the nearest
+    // grid length, since padding there would hold a frame at the cut.
+    let last:bool=at+1==array.len(clips)
+    let grid:u64=if last{5+17*((frames-5+16)/17)}else{5+17*((frames-5+8)/17)}
+    if last{pad=grid-frames}
+    array.push(grids,grid)
     entered=string.copy(str.view(source))
     entered_frames=frames
     array.push(chain,upscale_video.ChainClip{source:source,frames:grid,head:head})
     at=at+1}
   try upscale_video.run_chain(context,stream,sources,chain,spec,factor,width,height,upscale_video.chain_settings(),
     scratch,output)
+  joins.keep=upscale_video.chain_frames(array.view(grids),array.view(heads))-pad
   result.ok(joins)
 }
 // ---- end AIR BRIDGE ----
@@ -223,9 +233,11 @@ fn check(arguments:array<string> own,message:str)->result<unit,string> effects {
 }
 
 // The upscaled picture is silent; carry the source audio. One clip: its track is copied. Several clips: their tracks
-// are joined in order, so the sound stays continuous across the cuts.
-// `keep`: frames of the source clip (0 = all): the upscale ran on the next 17n+5 grid length, so the extra frames at
-// the end (the last source frame repeated) are cut off and the result is exactly as long as the source.
+// are joined in order (losslessly, then encoded once), so the sound stays continuous across the cuts; the joined track
+// is padded with silence to the end of the picture, because an H3 take's audio can end a few milliseconds before its
+// last frame and cutting the picture to the audio would drop that frame.
+// `keep`: frames of the result (0 = all): the upscale ran on the next 17n+5 grid length, so the extra frames at the
+// end (the last source frame repeated) are cut off and the result is exactly as long as the source.
 fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str,keep:u64)->result<unit,string>
     effects {alloc,fs.meta,fs.read,fs.write,process} {
   if array.len(clips)==1{
@@ -246,20 +258,40 @@ fn carry_audio(silent:str,clips:ref<array<string>>,output:str,scratch:str,keep:u
     at=at+1}
   string.append(graph,text.concat("concat=n=",text.concat(str.view(string.from_int(array.len(clips))),
     ":v=0:a=1[a]")))
-  let joined=path.join(scratch,"joined-audio.m4a")
+  let joined=path.join(scratch,"joined-audio.wav")
   array.push(arguments,string.copy("-filter_complex"))
   array.push(arguments,graph)
   array.push(arguments,string.copy("-map"))
   array.push(arguments,string.copy("[a]"))
   array.push(arguments,string.copy("-c:a"))
-  array.push(arguments,string.copy("aac"))
-  array.push(arguments,string.copy("-b:a"))
-  array.push(arguments,string.copy("192k"))
+  array.push(arguments,string.copy("pcm_s16le"))
   array.push(arguments,string.copy(str.view(joined)))
   try check(arguments,"FFmpeg could not join the clip audio tracks")
-  check(["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",string.copy(str.view(joined)),
-    "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","copy","-shortest",string.copy(output)],
-    "FFmpeg could not carry the joined audio onto the upscaled video")
+  var mux:array<string> = ["ffmpeg","-nostdin","-v","error","-y","-i",string.copy(silent),"-i",
+    string.copy(str.view(joined)),"-map","0:v:0","-map","1:a:0","-c:v","copy","-af","apad","-c:a","aac",
+    "-b:a","192k"]
+  // The picture by frame count (stream copy), the padded audio by the same duration: both end on the last frame.
+  if keep>0{array.push(mux,string.copy("-frames:v"))
+    array.push(mux,string.from_int(keep))
+    array.push(mux,string.copy("-t"))
+    array.push(mux,seconds_of(keep))
+  }else{array.push(mux,string.copy("-shortest"))}
+  array.push(mux,string.copy(output))
+  check(mux,"FFmpeg could not carry the joined audio onto the upscaled video")
+}
+
+// `frames` at 24 fps as seconds with six decimals, for FFmpeg's -t.
+fn seconds_of(frames:u64)->string effects {alloc} {
+  let micro:u64=(frames*1000000+12)/24
+  var out:string=string.from_int(micro/1000000)
+  string.append(out,".")
+  let fraction:string=string.from_int(micro%1000000)
+  var zeros:u64=6-str.len(str.view(fraction))
+  loop{if zeros==0{break}
+    string.append(out,"0")
+    zeros=zeros-1}
+  string.append(out,str.view(fraction))
+  out
 }
 
 fn strip_silent(silent:str,output:str,keep:u64)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
@@ -332,7 +364,7 @@ pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<a
     let _=files.remove(str.view(silent))
     let _=files.remove(str.view(scratch))
     return result.err(problem)},}
-  let keep:u64=if chained{0}else{info.frames}
+  let keep:u64=if chained{joins.keep}else{info.frames}
   let muxed=if value.preserve_audio{carry_audio(str.view(silent),clips,output,str.view(scratch),keep)}
     else{strip_silent(str.view(silent),output,keep)}
   let _=files.remove(str.view(silent))
