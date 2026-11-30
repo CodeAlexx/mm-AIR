@@ -4,8 +4,8 @@ on the same raw RGB24 fixture the AIR swap-mask job tracks (<job>/part.rgb).
 Writes, like the native toolkit: OUT/track-<id>.gray (frames*W*H, 0/255) and
 OUT/tracks.tsv (frame id score area x0 y0 x1 y1).
 
-Run under ~/h3-air/bin/gpu-run.sh with the OneTrainer venv:
-  PYTHONPATH=<sam3 src>:<extra site> ~/OneTrainer/venv/bin/python sam3_tracks_oracle.py \
+Run under ~/h3-air/bin/gpu-run.sh with a Python environment that has torch:
+  PYTHONPATH=<sam3 src>:<extra site> <venv>/bin/python sam3_tracks_oracle.py \
       --raw part.rgb --width W --height H --frames N \
       --prompt person --version sam3|sam3.1 --checkpoint CKPT --out DIR
 """
