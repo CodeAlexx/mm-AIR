@@ -59,8 +59,8 @@ fn has_file(filename:str)->bool effects {alloc,fs.meta} {
   match files.is_file(filename){ok(found)=>found,err(_)=>false}
 }
 
-// The checkpoint of a latent kind: under MM_AIR_H3_UPSCALER_ROOT when set, else beside the H3 checkpoint root
-// (a sibling folder MiniMax-H3-AIR, then the roots themselves). `hint_a` and `hint_b` are the H3 checkpoint and
+// The checkpoint of a latent kind: under MM_AIR_H3_UPSCALER_ROOT when set, else in the folder holding the H3
+// checkpoint and donor roots, a sibling folder MiniMax-H3-AIR, then the roots themselves. `hint_a` and `hint_b` are the H3 checkpoint and
 // donor roots of the run.
 pub fn checkpoint(kind:u32,hint_a:str,hint_b:str)->result<string,string>
     effects {alloc,env,fs.read,fs.meta} {
@@ -68,6 +68,9 @@ pub fn checkpoint(kind:u32,hint_a:str,hint_b:str)->result<string,string>
   var roots:array<string> = []
   match try runtime_config.value("MM_AIR_H3_UPSCALER_ROOT"){
     some(value)=>{if str.len(str.view(value))>0{array.push(roots,value)}},none=>{},}
+  // the H3 roots are sub-folders (base, donor) of the model folder that holds the upscalers
+  array.push(roots,path.dirname(hint_a))
+  array.push(roots,path.dirname(hint_b))
   array.push(roots,path.join(path.dirname(hint_a),"MiniMax-H3-AIR"))
   array.push(roots,string.copy(hint_a))
   array.push(roots,string.copy(hint_b))
