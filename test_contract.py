@@ -330,7 +330,7 @@ assert [item.text for item in tree.findall(".//object[@id='h3_resolution_list']/
     "1:1 · 768×768", "3:4 · 768×1024", "9:16 · 768×1344",
     "Donor · 832×480", "Custom"]
 assert [item.text for item in tree.findall(".//object[@id='seedvr2_method_list']/items/item")] == [
-    "SeedVR2 3B", "SeedVR2 7B", "RelayVSR 2x", "RelayVSR 4x"]
+    "SeedVR2 3B", "SeedVR2 7B", "RelayVSR 2x", "RelayVSR 4x", "H3 latent upscale"]
 assert 'krea_session.run_to_png' in generate
 assert 'task.spawn(work,fn=generation.run_krea)' in main
 assert 'desk.clear_video(session,"result_video")' in main
@@ -465,7 +465,8 @@ assert 'pub fn record_take_at' in movie_project
 assert 'pub fn stitch(project:ref<Project>' in movie_project
 assert 'pub fn effective_references' in movie_project
 assert 'pub fn create_continuation' in movie_project
-assert '.airh3ctx' in movie_project
+assert 'chain_link.context_for' in movie_project
+assert '".airh3ctx"' in (ROOT / "h3_chain_link.ai").read_text()
 assert 'generation.enable_motion_context' in main
 assert 'generation.enable_drift_control' in main
 assert 'movie.record_take_at' in main

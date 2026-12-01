@@ -11,6 +11,7 @@ tests/h3_text_key_generate.ai | GPU; H3 Base text to video with the Plato's Key 
 tests/masked_reference_capture.ai | GPU; checkpoint diagnostic for the masked edit path
 tests/masked_reference_generate.ai | GPU; imported-mask edit with real weights
 tests/movie_continuation_generate.ai | GPU; one take plus one continuation, then the stitch
+tests/movie_join_audio_stitch.ai | OUTPUT SCRATCH SECONDS CLIP1 CLIP2 ...; finished takes, join mode from MM_AIR_MOVIE_AUDIO_JOIN
 tests/native_clipboard.ai | Windows clipboard station (run via air_ui_clipboard_test)
 tests/native_h3_worker.ai | GPU; H3 worker with real weights
 tests/native_krea_generate.ai | GPU; PARAMETERS.json
