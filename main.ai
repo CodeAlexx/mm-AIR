@@ -1453,6 +1453,32 @@ fn generation_ticket(receiver: ref<channel.Receiver>, session_tag: str) -> chann
   ticket
 }
 
+// Another GPU job is about to start while the Krea worker may still hold its model (it keeps the model loaded
+// between Krea images). The worker is told to free it, and the new job starts only after the worker has: it
+// removes the note once the model is released. Before this the note was written after the job had started, so the
+// job's own memory check could run while the Krea model was still on the device ("requires 8 GiB free VRAM").
+// With a generation still running (the worker may be busy with it) the note is left and nothing waits, as before.
+// A worker that does not answer within 30 s is not waited for any longer.
+fn free_kept_krea(release_path: str, worker_address: str, running: u64) -> unit
+    effects {alloc,fs.meta,fs.write,io.write,time} {
+  if str.len(worker_address) == 0 { return () }
+  let _ = files.write_text(release_path,"release")
+  if running != 0 { return () }
+  let started = time.monotonic_ns()
+  loop {
+    if not tasks.requested_at(release_path) { break }
+    if time.monotonic_ns() - started > 30000000000 {
+      let _ = files.remove(release_path)
+      io.write("mm-air: the Krea worker did not confirm its release within 30 s\n")
+      break
+    }
+    time.sleep_ms(20)
+  }
+  io.write(text.concat("mm-air kept Krea model released ms=",
+    text.concat(str.view(string.from_int((time.monotonic_ns() - started) / 1000000)),"\n")))
+  ()
+}
+
 fn generation_status(session:ref<desk.Session>,message:str) -> unit
     effects {alloc,net,time,io.write} {
   let _ = desk.set_text(session,"status",message)
@@ -6260,6 +6286,7 @@ pub fn main(args: view<str>) -> i32
                 qwen_edit_active=true
                 var ph3_work=ph3image.PH3ImageJob{request:ph3_request,progress:generation_ticket(ph3_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,ph3_receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(ph3_work,fn=ph3image.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status","Starting P-H3-Image")
@@ -6313,6 +6340,7 @@ pub fn main(args: view<str>) -> i32
                 qwen_edit_active=true
                 var h3image_work=h3image.H3ImageJob{request:h3image_request,progress:generation_ticket(h3image_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,h3image_receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(h3image_work,fn=h3image.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status","Starting MiniMax H3-Image")
@@ -6358,6 +6386,7 @@ pub fn main(args: view<str>) -> i32
                 qwen_edit_active=true
                 var fibo_work=generation.FiboJob{request:fibo_request,progress:generation_ticket(fibo_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,fibo_receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(fibo_work,fn=generation.run_fibo))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status",if qwen_edit_fibo_int8{"Starting Fibo 2.0 Edit Turbo INT8"}else{"Starting Fibo 2.0 Edit Turbo"})
@@ -6468,6 +6497,7 @@ pub fn main(args: view<str>) -> i32
               var work=generation.QwenImageJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag)),
                 final_width:qwen_edit_width,final_height:qwen_edit_height}
               array.push(progress_receivers,receiver)
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(generations,task.spawn(work,fn=generation.run_qwen_image))
               let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
               let _=desk.set_text(session,"qwen_edit_status",
@@ -6824,6 +6854,7 @@ pub fn main(args: view<str>) -> i32
               }
               let work=path.join(system.temp_directory(),text.concat("mm-air-people-",
                 str.view(string.from_int(time.monotonic_ns()))))
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(people_jobs,task.spawn(people.Request{source:string.copy(str.view(edit_source)),
                 work_dir:work},fn=people.find))
               let _=desk.set_bool(session,"edit_find_people","sensitive",false)
@@ -6855,8 +6886,10 @@ pub fn main(args: view<str>) -> i32
               if edit_person<array.len(edit_people_picks){
                 var picked=video_swap.PickedRequest{request:request,
                   person:pick.copy(array.borrow(edit_people_picks,edit_person))}
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(video_swap_jobs,task.spawn(picked,fn=video_swap.run_picked))
               }else{
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(video_swap_jobs,task.spawn(request,fn=video_swap.run))
               }
               let _=desk.set_bool(session,"edit_auto_mask","sensitive",false)
@@ -6891,8 +6924,10 @@ pub fn main(args: view<str>) -> i32
               if edit_source_video and edit_person<array.len(edit_people_picks){
                 var picked=sam31_mask.PickedJob{job:work,
                   person:pick.copy(array.borrow(edit_people_picks,edit_person))}
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(auto_mask_jobs,task.spawn(picked,fn=sam31_mask.run_picked))
               }else{
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(auto_mask_jobs,task.spawn(work,fn=sam31_mask.run))
               }
               let _=desk.set_bool(session,"edit_auto_mask","sensitive",false)
@@ -7058,6 +7093,7 @@ pub fn main(args: view<str>) -> i32
                 swap_prompt_built = false
                 var described_work = prompt_lab.Job {request:described,
                   manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(prompt_jobs,task.spawn(described_work,fn=prompt_lab.run))
                 let _ = desk.set_bool(session,"gen_swap_build_prompt","sensitive",false)
                 let _ = desk.set_bool(session,"gen_swap_open_prompt","sensitive",false)
@@ -7154,6 +7190,7 @@ pub fn main(args: view<str>) -> i32
               swap_prompt_built = false
               var work = prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
               let _ = desk.set_bool(session,"gen_swap_build_prompt","sensitive",false)
               let _ = desk.set_bool(session,"gen_swap_open_prompt","sensitive",false)
@@ -7235,6 +7272,7 @@ pub fn main(args: view<str>) -> i32
               prompt_target=2
               var work=prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
               let _=desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _=desk.set_text(session,"edit_status",text.concat(
@@ -7513,6 +7551,7 @@ pub fn main(args: view<str>) -> i32
               prompt_started=time.monotonic_ns()
               prompt_target=4
               var work=prompt_lab.Job{request:request,manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
               let _=desk.set_bool(session,"movie_script_create","sensitive",false)
               let _=desk.set_bool(session,"movie_script_cancel","sensitive",true)
@@ -7549,6 +7588,7 @@ pub fn main(args: view<str>) -> i32
               prompt_target=3
               var work=prompt_lab.Job{request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
               let _=desk.set_text(session,"movie_runtime","Qwen3-VL 8B director · H3 waits")
               let _=desk.set_text(session,"status","Movie Director pass running; Qwen will fully unload before H3 is enabled")
@@ -7621,6 +7661,7 @@ pub fn main(args: view<str>) -> i32
               prompt_target = 0
               var work = prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
+              free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
               array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
               prompt_transform = prompt_types.Transform.None
               let _ = desk.set_bool(session,"prompt_run","sensitive",false)
@@ -8735,6 +8776,7 @@ pub fn main(args: view<str>) -> i32
                 }
                 var work=ph3image.PH3ImageJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(work,fn=ph3image.run))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -8779,6 +8821,7 @@ pub fn main(args: view<str>) -> i32
                 }
                 var work=h3image.H3ImageJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(work,fn=h3image.run))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -8814,6 +8857,7 @@ pub fn main(args: view<str>) -> i32
                 }
                 var work=generation.FiboJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(work,fn=generation.run_fibo))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -8851,6 +8895,7 @@ pub fn main(args: view<str>) -> i32
                 }
                 var work=generation.MossJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(work,fn=generation.run_moss))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -8895,6 +8940,7 @@ pub fn main(args: view<str>) -> i32
                 var work=generation.QwenImageJob{request:request,
                   progress:generation_ticket(receiver,str.view(generation_session_tag)),final_width:0,final_height:0}
                 array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                 array.push(generations,task.spawn(work,fn=generation.run_qwen_image))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9415,6 +9461,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.clear_video(session,"result_video")
                   let _ = desk.set_bool(session,"result_video","visible",false)
                   array.push(progress_receivers, receiver)
+                  free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
                   array.push(generations, task.spawn(job, fn=generation.run))
                   let _ = desk.set_bool(session, "generate_action", "sensitive", false)
                   let _ = desk.set_text(session, "gen_run_state", "Generating")
