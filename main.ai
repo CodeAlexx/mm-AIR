@@ -940,7 +940,7 @@ fn show_image_sampler(session:ref<desk.Session>,sampler:str,schedule:str,eta:f64
   let _=desk.set_number(session,"gen_image_schedule","selected",cast.float(parameters.sampler_schedule_index(schedule)))
   let _=desk.set_number(session,"gen_image_eta","value",eta)
   let _=desk.set_bool(session,"gen_image_bongmath","active",bongmath)
-  let _=desk.set_bool(session,"gen_image_cs_box","sensitive",active)
+  let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
   ()
 }
 
@@ -2671,7 +2671,7 @@ pub fn main(args: view<str>) -> i32
                     model_widgets(session,parameters.qwen_image_model_index(),character_sheet_mode,generation_mode)
                     show_lora_library(session,parameters.qwen_image_model_index())
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
                     show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
@@ -2823,7 +2823,7 @@ pub fn main(args: view<str>) -> i32
                     }
                     model_index=parameters.h3image_model_index()
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
                     show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
@@ -2914,7 +2914,7 @@ pub fn main(args: view<str>) -> i32
                     }
                     model_index=parameters.fibo_dev_model_index()
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
                     show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
@@ -2974,7 +2974,7 @@ pub fn main(args: view<str>) -> i32
                   model_index=option.unwrap(parameters.moss_model_index_of(
                     str.view(struct.borrow(request,field=model))))
                   generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                  selected_lora=18446744073709551615
+                  selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                   show_loras(session,generate_loras,selected_lora)
                   show_lora_choice(session,model_index,generate_loras)
                   prompt=string.copy(struct.borrow(request,field=prompt))
@@ -3024,7 +3024,7 @@ pub fn main(args: view<str>) -> i32
                 ok(restored) => {
                   var request = restored
                   generate_loras = parameters.clone_loras(struct.borrow(request,field=loras))
-                  selected_lora = 18446744073709551615
+                  selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                   show_loras(session,generate_loras,selected_lora)
                   show_lora_choice(session,model_index,generate_loras)
                   if not parameters.image_model(model_index) {
@@ -5008,8 +5008,7 @@ pub fn main(args: view<str>) -> i32
               continue}
             if id=="gen_seedvr2_enabled"{
               seedvr2_enabled=desk.boolean(event,"value")
-              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",
-                seedvr2_enabled)
+              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",true)
               let _=desk.set_text(session,"gen_seedvr2_note",if seedvr2_enabled{
                 "Generator unloads first. The pre-upscale MP4 is retained beside the final result."}
                 else{"Optional video restoration is disabled."})
@@ -5040,8 +5039,7 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="gen_seedvr2_size"{
               seedvr2_size=cast.sat(desk.number(event,"value"))
-              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",
-                seedvr2_size==2)
+              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",true)
               continue
             }
             if id=="gen_h3up_kind" or id=="gen_h3up_scale" or id=="gen_h3up_tier" or id=="gen_h3up_chain"{
@@ -6070,8 +6068,7 @@ pub fn main(args: view<str>) -> i32
                   parameters.sampler_schedule_name(cast.sat(desk.number(event,"value"))))}
                 if id=="gen_image_eta"{struct.set(moss_settings,desk.number(event,"value"),field=eta)}
                 if id=="gen_image_bongmath"{struct.set(moss_settings,desk.boolean(event,"value"),field=bongmath)}
-                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",
-                  parameters.moss_uses_stepper(str.view(struct.borrow(moss_settings,field=sampler))))
+                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
               }
               if model_index==parameters.fibo_dev_model_index(){
                 if id=="gen_image_sampler"{let _=ref.swap(struct.borrow(fibo_settings,field=sampler),
@@ -6080,8 +6077,7 @@ pub fn main(args: view<str>) -> i32
                   parameters.sampler_schedule_name(cast.sat(desk.number(event,"value"))))}
                 if id=="gen_image_eta"{struct.set(fibo_settings,desk.number(event,"value"),field=eta)}
                 if id=="gen_image_bongmath"{struct.set(fibo_settings,desk.boolean(event,"value"),field=bongmath)}
-                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",
-                  parameters.fibo_uses_stepper(str.view(struct.borrow(fibo_settings,field=sampler))))
+                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
               }
               continue
             }
@@ -7851,11 +7847,11 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_number(session,"gen_relayvsr_size","selected",0.0)
               let _=desk.set_bool(session,"gen_seedvr2_fast","active",false)
               let _=desk.set_bool(session,"gen_seedvr2_enabled","active",false)
-              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",false)
+              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",true)
               let _=desk.set_bool(session,"gen_seedvr2_after","active",true)
               let _=desk.set_number(session,"gen_seedvr2_method","selected",0.0)
               let _=desk.set_number(session,"gen_seedvr2_size","selected",0.0)
-              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",false)
+              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",true)
               let _=desk.set_number(session,"gen_seedvr2_width","value",1664.0)
               let _=desk.set_number(session,"gen_seedvr2_height","value",960.0)
               let _=desk.set_bool(session,"gen_seedvr2_audio","active",true)
