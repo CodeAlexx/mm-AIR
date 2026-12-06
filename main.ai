@@ -1122,8 +1122,6 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
     (wanted=="" or text.contains("prompt enhance enhancer upsample upsampler rewrite",wanted)))
   let _=desk.set_bool(session,"gen_krea_sampling","visible",krea and
     (wanted=="" or text.contains("krea resolution schedule scheduler solver sampler steps",wanted)))
-  let _ = desk.set_bool(session,"gen_seed_group","visible",wanted == "" or
-    text.contains("seed random deterministic",wanted))
   let _ = desk.set_bool(session,"gen_h3_core_group","visible",not image_model and
     (wanted == "" or text.contains("h3 task profile schedule evaluations",wanted)))
   let _ = desk.set_bool(session,"gen_qwen_sampling","visible",qwen_image and
