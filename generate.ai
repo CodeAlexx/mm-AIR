@@ -71,6 +71,7 @@ import "outpaint_runtime.ai" as outpaint_runtime
 import "repair_runtime.ai" as repair_runtime
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
+import "kandinsky_post.ai" as kandinsky_post
 import "h3_upscale_post.ai" as h3_upscale_post
 import "h3_chain_link.ai" as chain_link
 import "parameters.ai" as parameters
@@ -888,6 +889,11 @@ pub type Job = struct {
   relayvsr_final_output:string,
   relayvsr_progress_path:string,
   relayvsr_cancel_path:string,
+  // Optional Kandinsky 6 VSR after generation (kandinsky_post.ai): x2 / x4, seed = the Upscale seed.
+  kvsr_enabled:bool,
+  kvsr_scale:u64,
+  kvsr_seed:u64,
+  kvsr_final_output:string,
   // Optional H3 latent upscale after generation (3D / 2D / resize, optional chain); see h3_upscale_post.ai.
   h3up_enabled:bool,
   h3up_settings:h3_upscale_post.Settings,
@@ -1183,6 +1189,10 @@ pub fn job_loras(configuration: ref<Configuration>, prompt: str,
     relayvsr_final_output:string.new(),
     relayvsr_progress_path:string.new(),
     relayvsr_cancel_path:string.new(),
+    kvsr_enabled:false,
+    kvsr_scale:2,
+    kvsr_seed:0,
+    kvsr_final_output:string.new(),
     h3up_enabled:false,
     h3up_settings:h3_upscale_post.default_settings(),
     h3up_final_output:string.new(),
@@ -1256,6 +1266,20 @@ pub fn enable_relayvsr(job:ref<Job>,settings:relayvsr_post.Settings)
   let _=ref.swap(struct.borrow(job,field=relayvsr_final_output),final_output)
   struct.set(job,settings,field=relayvsr_settings)
   struct.set(job,true,field=relayvsr_enabled)
+  result.ok(())
+}
+
+pub fn enable_kvsr(job:ref<Job>,scale:u64,seed:u64)->result<unit,string> effects {alloc} {
+  if character_sheet.valid(job.character_sheet_mode){
+    return result.err("Kandinsky VSR needs a video result, not a character-sheet PNG")
+  }
+  let final_output=string.copy(struct.borrow(job,field=output))
+  let source_output=text.concat(str.view(final_output),".pre-kandinsky.mp4")
+  let _=ref.swap(struct.borrow(job,field=output),source_output)
+  let _=ref.swap(struct.borrow(job,field=kvsr_final_output),final_output)
+  struct.set(job,scale,field=kvsr_scale)
+  struct.set(job,seed,field=kvsr_seed)
+  struct.set(job,true,field=kvsr_enabled)
   result.ok(())
 }
 
@@ -1556,6 +1580,46 @@ fn apply_relayvsr(job:ref<Job>,generated:Outcome own,
   }
 }
 
+fn apply_kvsr(job:ref<Job>,generated:Outcome own,
+              sender:ref<option<channel.Sender>>)->Outcome
+    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  var finished=generated
+  if not job.kvsr_enabled or not finished.succeeded{return finished}
+  let source=string.copy(struct.borrow(finished,field=output))
+  let final_output=string.copy(struct.borrow(job,field=kvsr_final_output))
+  report(sender,if job.kvsr_scale==4{"Kandinsky VSR 4x: upscaling the video"}else{"Kandinsky VSR 2x: upscaling the video"})
+  match kandinsky_post.run_video(str.view(source),str.view(final_output),job.kvsr_scale,job.kvsr_seed,
+      struct.borrow(job,field=scratch_root)){
+    ok(_)=>outcome(true,str.view(final_output),"Kandinsky VSR upscale completed; pre-upscale generation retained"),
+    err(message)=>outcome(true,str.view(source),text.concat(
+      "H3 generation completed and is displayed without upscaling; Kandinsky VSR failed: ",str.view(message))),
+  }
+}
+
+// A finished picture through Kandinsky ImageSR, run after the generation like a generation of its own.
+pub type KandinskyPictureJob=struct {source:string,output:string,scale:u64,progress:channel.Ticket}
+
+pub fn run_kandinsky_picture(job:KandinskyPictureJob own)->Outcome
+    effects {alloc,env,fs.meta,fs.read,fs.write,net,process,time} {
+  var owned=job
+  var ticket=ref.swap(struct.borrow(owned,field=progress),no_progress())
+  var sender:option<channel.Sender>=match channel.connect(ticket,time.monotonic_ns()+30000000000){
+    ok(value)=>option.some(value),err(_)=>option.none(),}
+  let source=string.copy(struct.borrow(owned,field=source))
+  let output=string.copy(struct.borrow(owned,field=output))
+  report(sender,if owned.scale==4{"Kandinsky ImageSR 4x: upscaling the picture"}
+    else{"Kandinsky ImageSR 2x: upscaling the picture"})
+  let started=time.monotonic_ns()
+  var finished=match kandinsky_post.run_image(str.view(source),str.view(output),owned.scale,
+      str.view(system.temp_directory())){
+    ok(_)=>outcome_metrics(true,str.view(output),"Kandinsky ImageSR upscale completed; the original picture is kept",
+      (time.monotonic_ns()-started)/1000000,0),
+    err(message)=>outcome(false,str.view(source),text.concat("Kandinsky ImageSR failed: ",str.view(message))),
+  }
+  finish_progress(sender,finished)
+  finished
+}
+
 // H3 latent upscale of the finished clip. The video VAE sources are the generation's own deployment; the generation
 // context is already closed here, so this opens its own GPU context (inside h3_upscale_post).
 fn apply_h3up(job:ref<Job>,generated:Outcome own,
@@ -1623,7 +1687,9 @@ fn apply_post(job:ref<Job>,generated:Outcome own,
   if channel.cancellation_requested(sender) { return restored }
   let relayed=apply_relayvsr(job,restored,sender)
   if channel.cancellation_requested(sender) { return relayed }
-  apply_h3up(job,relayed,sender)
+  let kandinsky=apply_kvsr(job,relayed,sender)
+  if channel.cancellation_requested(sender) { return kandinsky }
+  apply_h3up(job,kandinsky,sender)
 }
 
 pub fn no_progress() -> channel.Ticket effects {alloc} {

@@ -46,6 +46,7 @@ import ".air/deps/h3_repair/motion.ai" as repair_motion
 import ".air/deps/h3_repair/analyze.ai" as repair_analysis
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
+import "kandinsky_post.ai" as kandinsky_post
 import "h3_upscale_post.ai" as h3_upscale_post
 import "h3_chain_link.ai" as chain_link
 import "parameters.ai" as parameters
@@ -2294,6 +2295,9 @@ pub fn main(args: view<str>) -> i32
   var relayvsr_progress_file:string=string.new()
   var relayvsr_variant:u32=0
   var relayvsr_size:u32=0
+  // Restore / Upscale method 5..8 (Kandinsky VSR / ImageSR), else 0; see kandinsky_post.ai.
+  var kandinsky_method:u32=0
+  var kandinsky_picture_job:bool=false
   var prompt_state = prompt_session.create(prompt_types.ModelChoice.Qwen3VL4B)
   var prompt_instruction: string = string.copy("Expand this into a cinematic H3 prompt.")
   var prompt_model_index: u32 = 0
@@ -3462,6 +3466,8 @@ pub fn main(args: view<str>) -> i32
                 generation_stop_enabled = false
                 let _ = desk.set_bool(session, "generation_stop", "sensitive", false)
                 relayvsr_progress_file=string.new()
+                let finished_kandinsky=kandinsky_picture_job
+                kandinsky_picture_job=false
                 var completed: generation.Outcome = task.join(
                   option.unwrap(array.pop(generations)))
                 match array.pop(progress_receivers) {
@@ -3541,7 +3547,8 @@ pub fn main(args: view<str>) -> i32
                   }
                   let _ = desk.set_text(session, "gen_batch_status", "Completed")
                   let _ = desk.set_text(session, "gen_run_state", "Ready")
-                  if batch_total > 1 and not was_stopping {
+                  if finished_kandinsky {
+                  } else if batch_total > 1 and not was_stopping {
                     batch_done = batch_done + 1
                     if batch_done < batch_total {
                       batch_next = true
@@ -3554,6 +3561,31 @@ pub fn main(args: view<str>) -> i32
                       batch_total = 0
                     }
                   } else { batch_total = 0 }
+                  if not finished_kandinsky and not was_stopping and not qwen_edit_active and
+                      not movie_generation_active and seedvr2_enabled and seedvr2_run_after and
+                      kandinsky_post.image_method(kandinsky_method) and
+                      text.ends_with(struct.borrow(completed,field=output),".png") {
+                    let scale=kandinsky_post.scale_of(kandinsky_method)
+                    match channel.open(128,1024){
+                      ok(value)=>{
+                        var receiver=value
+                        var picture_work=generation.KandinskyPictureJob{
+                          source:string.copy(struct.borrow(completed,field=output)),
+                          output:kandinsky_post.output_for(struct.borrow(completed,field=output),scale),
+                          scale:scale,progress:generation_ticket(receiver,str.view(generation_session_tag))}
+                        array.push(progress_receivers,receiver)
+                        array.push(generations,task.spawn(picture_work,fn=generation.run_kandinsky_picture))
+                        kandinsky_picture_job=true
+                        generation_started=time.monotonic_ns()
+                        let _ = desk.set_bool(session, "generate_action", "sensitive", false)
+                        let _ = desk.set_text(session, "gen_run_state", "Upscaling")
+                        generation_status(session,str.view(text.concat(str.view(kandinsky_post.name_of(kandinsky_method)),
+                          ": upscaling the picture")))
+                      },
+                      err(problem)=>{var held=problem
+                        generation_status(session,str.view(channel.message(held)))},
+                    }
+                  }
                   generation_notification("MM-Air generation completed",
                     str.view(struct.borrow(completed,field=output)))
                   if movie_generation_active{
@@ -5073,8 +5105,9 @@ pub fn main(args: view<str>) -> i32
               relayvsr_active=method==2 or method==3
               h3up_active=method==4
               relayvsr_variant=if method==3{1}else{0}
-              let _=h3up_controls(session,h3up_active,relayvsr_active,h3up_kind)
-              seedvr2_variant=if relayvsr_active or h3up_active{0}else{method}
+              kandinsky_method=if method>=kandinsky_post.first_method(){method}else{0}
+              let _=h3up_controls(session,h3up_active,relayvsr_active or kandinsky_method!=0,h3up_kind)
+              seedvr2_variant=if relayvsr_active or h3up_active or kandinsky_method!=0{0}else{method}
               if seedvr2_variant==1{
                 match seedvr2_post.sources(1){
                   ok(_)=>{},
@@ -8752,9 +8785,15 @@ pub fn main(args: view<str>) -> i32
               let masked: bool = character_swap.is_masked(generation_mode)
               let sheet: bool = character_sheet.valid(character_sheet_mode)
               if seedvr2_enabled and seedvr2_run_after and
-                  parameters.image_model(model_index){
+                  parameters.image_model(model_index) and not kandinsky_post.image_method(kandinsky_method){
                 generation_status(session,
-                  "Restore / Upscale requires a generated video; the selected model outputs PNG")
+                  "For pictures, choose Kandinsky ImageSR 2x or 4x in Restore / Upscale")
+                continue
+              }
+              if seedvr2_enabled and seedvr2_run_after and
+                  not parameters.image_model(model_index) and kandinsky_post.image_method(kandinsky_method){
+                generation_status(session,
+                  "Kandinsky ImageSR is for pictures; for video choose another Restore / Upscale method")
                 continue
               }
               if seedvr2_enabled and seedvr2_run_after and sheet{
@@ -9554,6 +9593,13 @@ pub fn main(args: view<str>) -> i32
                       ok(_)=>{},err(message)=>{generation_status(session,str.view(message))
                         continue},
                     }
+                  } else if seedvr2_enabled and seedvr2_run_after and kandinsky_post.video_method(kandinsky_method) {
+                    match generation.enable_kvsr(job,kandinsky_post.scale_of(kandinsky_method),seedvr2_seed){
+                      ok(_)=>{},err(message)=>{generation_status(session,str.view(message))
+                        continue},
+                    }
+                  } else if seedvr2_enabled and seedvr2_run_after and kandinsky_post.image_method(kandinsky_method) {
+                    // Kandinsky ImageSR is for pictures; a video is kept as generated.
                   } else if seedvr2_enabled and seedvr2_run_after and relayvsr_active {
                     let relay_settings=relayvsr_post.settings(relayvsr_variant,
                       relayvsr_size,seedvr2_audio,seedvr2_seed)

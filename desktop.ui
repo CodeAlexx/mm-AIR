@@ -218,7 +218,7 @@
   <object class="GtkStringList" id="h3_transformer_projection_list">
     <items><item>Select projection…</item><item>Exact BF16</item><item>ConvRot INT8</item><item>Row-scaled W8A8</item></items>
   </object>
-  <object class="GtkStringList" id="seedvr2_method_list"><items><item>SeedVR2 3B</item><item>SeedVR2 7B</item><item>RelayVSR 2x</item><item>RelayVSR 4x</item><item>H3 latent upscale</item></items></object>
+  <object class="GtkStringList" id="seedvr2_method_list"><items><item>SeedVR2 3B</item><item>SeedVR2 7B</item><item>RelayVSR 2x</item><item>RelayVSR 4x</item><item>H3 latent upscale</item><item>Kandinsky VSR 2x</item><item>Kandinsky VSR 4x</item><item>Kandinsky ImageSR 2x</item><item>Kandinsky ImageSR 4x</item></items></object>
   <object class="GtkStringList" id="h3up_kind_list"><items><item>3D (default)</item><item>3D v1</item><item>2D v1</item><item>Resize nearest</item><item>Resize bilinear</item><item>Resize area</item><item>Resize bicubic</item></items></object>
   <object class="GtkStringList" id="h3up_scale_list"><items><item>1.5x</item><item>2x</item></items></object>
   <object class="GtkStringList" id="h3up_tier_list"><items><item>Sharpness 1 (most faithful)</item><item>Sharpness 2</item><item>Sharpness 3</item><item>Sharpness 4</item><item>Sharpness 5</item><item>Sharpness 6 (sharpest)</item></items></object>
