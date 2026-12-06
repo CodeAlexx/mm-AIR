@@ -12,7 +12,7 @@ fn splits()->array<string> effects{alloc}{
 fn sections()->array<string> effects{alloc}{
   ["gen_model_group_expander","gen_swap_group_expander","gen_character_group_expander",
    "gen_lora_group_expander","gen_krea_sampling_expander","gen_enhance_group_expander",
-   "gen_h3_core_group_expander","gen_qwen_sampling_expander",
+   "gen_seed_group_expander","gen_h3_core_group_expander","gen_qwen_sampling_expander",
    "gen_image_sampling_expander",
    "gen_h3_geometry_group_expander","gen_output_summary_group_expander",
    "gen_seedvr2_group_expander","gen_h3_runtime_group_expander"]

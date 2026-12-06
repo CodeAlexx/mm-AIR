@@ -1019,6 +1019,16 @@ fn lora_entry_label(full: str) -> string effects {alloc} {
 }
 
 // The LoRA drop-down of Generate: No LoRA, then the library entries of the model; the loaded LoRA is the selected one
+// Seed shows twice, in the left panel and under the prompt; both always show the same seed.
+fn show_seed_text(session: ref<desk.Session>, value: str) -> result<unit,string> effects {alloc,net,time} {
+  let _ = desk.set_text(session,"gen_seed_side",value)
+  desk.set_text(session,"gen_seed",value)
+}
+fn show_seed_random(session: ref<desk.Session>, value: bool) -> result<unit,string> effects {alloc,net,time} {
+  let _ = desk.set_bool(session,"gen_seed_side_random","active",value)
+  desk.set_bool(session,"gen_seed_random","active",value)
+}
+
 // (a LoRA added with Browse files is not in the library and shows as No LoRA in the drop-down, but stays loaded).
 fn show_lora_choice(session: ref<desk.Session>, model: u32, entries: ref<array<parameters.LoraEntry>>)
     -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
@@ -1122,6 +1132,8 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
     (wanted=="" or text.contains("prompt enhance enhancer upsample upsampler rewrite",wanted)))
   let _=desk.set_bool(session,"gen_krea_sampling","visible",krea and
     (wanted=="" or text.contains("krea resolution schedule scheduler solver sampler steps",wanted)))
+  let _ = desk.set_bool(session,"gen_seed_group","visible",wanted == "" or
+    text.contains("seed random deterministic",wanted))
   let _ = desk.set_bool(session,"gen_h3_core_group","visible",not image_model and
     (wanted == "" or text.contains("h3 task profile schedule evaluations",wanted)))
   let _ = desk.set_bool(session,"gen_qwen_sampling","visible",qwen_image and
@@ -1168,7 +1180,7 @@ fn apply_parameter_widgets(session: ref<desk.Session>, request: ref<h3.Request>,
   let _ = desk.set_number(session, "gen_transformer_projection", "selected", cast.float(request.transformer_projection))
   let _ = desk.set_number(session, "gen_attention", "selected", cast.float(request.attention))
   let _ = desk.set_number(session, "gen_resolution", "selected", cast.float(request.resolution))
-  let _ = desk.set_text(session, "gen_seed", string.from_int(request.seed))
+  let _ = show_seed_text(session,string.from_int(request.seed))
   let geometry = request.geometry
   let _ = desk.set_number(session, "gen_width", "value", cast.float(geometry.width))
   let _ = desk.set_number(session, "gen_height", "value", cast.float(geometry.height))
@@ -2393,8 +2405,8 @@ pub fn main(args: view<str>) -> i32
         match settings.apply(session,local_settings){ok(_)=>{},
           err(problem)=>{let _=desk.set_text(session,"settings_status",problem)},}
         safe_mode.show(session,safe,str.view(lora_library_folder()))
-        let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
-        let _=desk.set_bool(session,"gen_seed_random","active",generate_random_seed)
+        let _=show_seed_text(session,str.view(string.from_int(seed)))
+        let _=show_seed_random(session,generate_random_seed)
         let initial_qwen_edit_seed:i64=cast.sat(qwen_edit_seed)
         let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(
           initial_qwen_edit_seed)))
@@ -2515,7 +2527,7 @@ pub fn main(args: view<str>) -> i32
                 match klein_seed{some(value)=>{
                   seed=value
                   seed_valid=true
-                  let _=desk.set_text(session,"gen_seed",string.from_int(seed))},none=>{},}
+                  let _=show_seed_text(session,string.from_int(seed))},none=>{},}
                 if klein_width!=0 and klein_height!=0 and parameters.image_model(model_index){
                   width=klein_width
                   height=klein_height
@@ -2663,7 +2675,7 @@ pub fn main(args: view<str>) -> i32
                       cast.float(qwen_image_scheduler))
                     show_qwen_turbo(session,qwen_turbo)
                     show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     show_qwen_recipe(session,qwen_image_scheduler,qwen_image_sampler)
                     let _=desk.set_text(session,"gen_prompt_buffer",str.view(prompt))
                     enhance_prompt=request.enhance
@@ -2762,7 +2774,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     let _=desk.set_bool(session,"gen_ph3image_upsample","active",generate_ph3_upsample)
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
@@ -2854,7 +2866,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     let _=desk.set_number(session,"gen_h3image_expander","selected",cast.float(expander_index(str.view(generate_expander))))
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
@@ -2939,7 +2951,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
                     show_lora_library(session,model_index)
@@ -2999,7 +3011,7 @@ pub fn main(args: view<str>) -> i32
                   let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                   let _=desk.set_number(session,"gen_width","value",cast.float(width))
                   let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                  let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                  let _=show_seed_text(session,string.from_int(seed))
                   let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                   model_widgets(session,model_index,character_sheet_mode,generation_mode)
                   show_lora_library(session,model_index)
@@ -3053,7 +3065,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_number(session,"gen_resolution","selected",cast.float(resolution_index))
                   let _ = desk.set_number(session,"gen_width","value",cast.float(width))
                   let _ = desk.set_number(session,"gen_height","value",cast.float(height))
-                  let _ = desk.set_text(session,"gen_seed",string.from_int(seed))
+                  let _ = show_seed_text(session,string.from_int(seed))
                   let _ = desk.set_text(session,"gen_prompt_buffer",prompt)
                   character_sheet_mode = character_sheet.off()
                   let _ = desk.set_number(session,"gen_character_sheet_mode","selected",0.0)
@@ -3914,7 +3926,12 @@ pub fn main(args: view<str>) -> i32
           // named <buffer>_view, so their edits reach the handlers keyed by the buffer id.
           let raw_id: string = desk.field(event, "id")
           let id: string = if text.ends_with(str.view(raw_id),"_view"){
-            text.replace(str.view(raw_id),"_view","_buffer")}else{raw_id}
+            text.replace(str.view(raw_id),"_view","_buffer")}
+            // Seed shows twice (left panel and under the prompt): one seed
+            else if raw_id=="gen_seed_side"{string.copy("gen_seed")}
+            else if raw_id=="gen_seed_side_randomize"{string.copy("gen_seed_randomize")}
+            else if raw_id=="gen_seed_side_random"{string.copy("gen_seed_random")}
+            else{string.copy(str.view(raw_id))}
           // ---- Audio chopper (chopper.ai): its own screen; "Use in Generate" hands one segment over.
           if chopper.owns(str.view(id)) {
             var reply = chopper.handle(session,chop_state,event,str.view(kind),str.view(id),str.view(output_directory))
@@ -6203,17 +6220,19 @@ pub fn main(args: view<str>) -> i32
                   // A number typed by the user is kept for the next generations; -1 means random.
                   if value != seed {
                     generate_random_seed = value < 0
-                    let _ = desk.set_bool(session,"gen_seed_random","active",generate_random_seed)
+                    let _ = show_seed_random(session,generate_random_seed)
                   }
                   seed = value
-                  seed_valid = true },
+                  seed_valid = true
+                  let _ = desk.set_text(session,if raw_id=="gen_seed_side"{"gen_seed"}else{"gen_seed_side"},str.view(entered)) },
                 none => { seed_valid = str.view(entered) == "Random"
                   if not seed_valid and str.len(str.view(entered)) != 0 {
                     let _ = desk.set_text(session, "status", "Seed must be an integer (-1 for random)")
                   } },
               }
             }
-            if id=="gen_seed_random"{generate_random_seed=desk.boolean(event,"value")}
+            if id=="gen_seed_random"{generate_random_seed=desk.boolean(event,"value")
+              let _ = desk.set_bool(session,if raw_id=="gen_seed_side_random"{"gen_seed_random"}else{"gen_seed_side_random"},"active",generate_random_seed)}
 
             continue
           }
@@ -6255,7 +6274,7 @@ pub fn main(args: view<str>) -> i32
             if id=="gen_seed_randomize"{
               seed=random_seed()
               seed_valid=true
-              let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+              let _=show_seed_text(session,str.view(string.from_int(seed)))
               continue
             }
             if id=="gen_seedvr2_seed_randomize"{
@@ -7935,7 +7954,7 @@ pub fn main(args: view<str>) -> i32
               }
               if generate_random_seed {
                 seed=random_seed()
-                let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+                let _=show_seed_text(session,str.view(string.from_int(seed)))
               }
               var defaults=h3.request("A cinematic wide shot with natural motion, detailed atmosphere, and synchronized environmental audio.",
                 h3.model_base(),h3.task_t2va(),default_h3_profile(h3_presets),
@@ -7974,7 +7993,7 @@ pub fn main(args: view<str>) -> i32
               // Reuse keeps the seed stored with the selected result.
               generate_random_seed = false
               qwen_edit_random_seed = false
-              let _ = desk.set_bool(session,"gen_seed_random","active",false)
+              let _ = show_seed_random(session,false)
               let _ = desk.set_bool(session,"qwen_edit_seed_random","active",false)
               continue
             }
@@ -8423,7 +8442,7 @@ pub fn main(args: view<str>) -> i32
               seconds=shot.duration
               seed=shot.seed
               generate_random_seed=false
-              let _=desk.set_bool(session,"gen_seed_random","active",false)
+              let _=show_seed_random(session,false)
               seed_valid=true
               resolution_index=h3.resolution_custom()
               show_movie_runtime_policy(session,profile_index,conditioner_projection_index,
@@ -8706,7 +8725,7 @@ pub fn main(args: view<str>) -> i32
               if id!="gen_save_parameters" and generate_random_seed {
                 seed=random_seed()
                 seed_valid=true
-                let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+                let _=show_seed_text(session,str.view(string.from_int(seed)))
               }
               if (id == "generate_action" or id == "queue_take" or id == "edit_run" or
                   id=="edit_outpaint_preview_window") and
