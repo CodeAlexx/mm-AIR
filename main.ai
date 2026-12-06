@@ -992,6 +992,63 @@ fn lora_listed(model: u32, name: str) -> bool effects {} {
 fn show_lora_library(session: ref<desk.Session>, model: u32) -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
   show_lora_library_into(session,"gen_lora_library",model)
 }
+// The library files listed for a model, as full paths (a .safetensors file, or for H3 / H3-Image a PEFT folder).
+fn lora_library_entries(model: u32) -> array<string> effects {alloc,env,fs.read,fs.meta} {
+  let folder: string = lora_library_folder()
+  var names: array<string> = match files.list_dir(str.view(folder)) { ok(v) => v, err(_) => array.new(), }
+  var out: array<string> = array.new()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(names) { break }
+    let name: str = str.view(array.borrow(names,i))
+    i = i + 1
+    if not lora_listed(model,name) { continue }
+    let full: string = path.join(str.view(folder),name)
+    let file_entry: bool = text.ends_with(text.lower_ascii(name),".safetensors")
+    let folder_entry: bool = not file_entry and (model == parameters.h3image_model_index() or lora_family(model) == "h3-") and
+      (match files.exists(str.view(path.join(str.view(full),"adapter_model.safetensors"))) { ok(v) => v, err(_) => false, })
+    if file_entry or folder_entry { array.push(out,full) }
+  }
+  out
+}
+
+fn lora_entry_label(full: str) -> string effects {alloc} {
+  let name: string = path.basename(full)
+  if text.ends_with(text.lower_ascii(str.view(name)),".safetensors") { return string.copy(str.slice(str.view(name),0,str.len(str.view(name))-12)) }
+  name
+}
+
+// The LoRA drop-down of Generate: No LoRA, then the library entries of the model; the loaded LoRA is the selected one
+// (a LoRA added with Browse files is not in the library and shows as No LoRA in the drop-down, but stays loaded).
+fn show_lora_choice(session: ref<desk.Session>, model: u32, entries: ref<array<parameters.LoraEntry>>)
+    -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
+  var listed: array<string> = lora_library_entries(model)
+  let loaded: string = if array.len(entries) > 0 { string.copy(str.view(struct.borrow(array.borrow(entries,0),field=path))) } else { string.new() }
+  var command = desk.command("items","gen_lora_choice")
+  var selected: u64 = 0
+  codec.key(command,"items")
+  codec.begin_array(command)
+  codec.begin_object(command)
+  codec.field_text(command,"key","")
+  codec.field_text(command,"label","No LoRA")
+  codec.end_object(command)
+  var i: u64 = 0
+  loop {
+    if i >= array.len(listed) { break }
+    let full: str = str.view(array.borrow(listed,i))
+    if str.len(str.view(loaded)) != 0 and (full == str.view(loaded) or
+        str.view(path.normalize(full)) == str.view(path.normalize(str.view(loaded)))) { selected = i + 1 }
+    codec.begin_object(command)
+    codec.field_text(command,"key",full)
+    codec.field_text(command,"label",str.view(lora_entry_label(full)))
+    codec.end_object(command)
+    i = i + 1
+  }
+  codec.end_array(command)
+  codec.field_u64(command,"selected",selected)
+  let _ = desk.submit(session,command)
+}
+
 fn show_lora_library_into(session: ref<desk.Session>, id: str, model: u32) -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
   let folder: string = lora_library_folder()
   var names: array<string> = match files.list_dir(str.view(folder)) { ok(v) => v, err(_) => array.new(), }
@@ -2361,6 +2418,7 @@ pub fn main(args: view<str>) -> i32
           generate_loras = []
           selected_lora = 18446744073709551615
           show_loras(session,generate_loras,selected_lora)
+          show_lora_choice(session,model_index,generate_loras)
           lora_editor(session,generate_loras,selected_lora)
           lora_family_now = string.copy(lora_family(model_index))
         }
@@ -2615,6 +2673,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
                     selected_lora=18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now=string.copy(lora_family(model_index))
                     geometry_widgets(session,width,height,seconds,false,true)
@@ -2677,6 +2736,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras=[]
                     selected_lora=18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                     prompt=string.copy(struct.borrow(request,field=prompt))
@@ -2765,6 +2825,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
                     selected_lora=18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
                     seed=cast.sat(request.seed)
                     seed_valid=true
@@ -2796,6 +2857,7 @@ pub fn main(args: view<str>) -> i32
                     show_lora_library(session,model_index)
                     lora_family_now = string.copy(lora_family(model_index))
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     geometry_widgets(session,width,height,seconds,false,true)
                     select_mode(session,"generate")
@@ -2854,6 +2916,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
                     selected_lora=18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
                     seed=cast.sat(request.seed)
                     seed_valid=true
@@ -2882,6 +2945,7 @@ pub fn main(args: view<str>) -> i32
                       generate_loras = []
                       selected_lora = 18446744073709551615
                       show_loras(session,generate_loras,selected_lora)
+                      show_lora_choice(session,model_index,generate_loras)
                       lora_editor(session,generate_loras,selected_lora)
                       lora_family_now = string.copy(lora_family(model_index))
                     }
@@ -2912,6 +2976,7 @@ pub fn main(args: view<str>) -> i32
                   generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
                   selected_lora=18446744073709551615
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   prompt=string.copy(struct.borrow(request,field=prompt))
                   seed=cast.sat(request.seed)
                   seed_valid=true
@@ -2940,6 +3005,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -2960,6 +3026,7 @@ pub fn main(args: view<str>) -> i32
                   generate_loras = parameters.clone_loras(struct.borrow(request,field=loras))
                   selected_lora = 18446744073709551615
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   if not parameters.image_model(model_index) {
                     saved_h3_width = width
                     saved_h3_height = height
@@ -3030,6 +3097,7 @@ pub fn main(args: view<str>) -> i32
                   struct.borrow(restored_parameters,field=loras))
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 var empty_restored_references: array<string> = []
                 var restored: h3.Request = ref.swap(
                   struct.borrow(restored_parameters,field=request),
@@ -4205,6 +4273,7 @@ pub fn main(args: view<str>) -> i32
                   }
                 }
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
               }
               if id == "gen_load_parameters" {
                 match files.read_text(selected) {
@@ -4763,6 +4832,7 @@ pub fn main(args: view<str>) -> i32
                   generate_loras = [parameters.LoraEntry {path:accepted,strength:1.0,enabled:true}]
                   selected_lora = 0
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   lora_editor(session,generate_loras,selected_lora)
                   let _ = desk.set_text(session,"status",text.concat("LoRA added: ",str.view(path.basename(str.view(picked)))))
                 }
@@ -5536,13 +5606,44 @@ pub fn main(args: view<str>) -> i32
               source_widgets(session,task_index)
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
+            }
+            if id == "gen_lora_choice" {
+              let chosen: u64 = cast.sat(desk.number(event, "value"))
+              var listed: array<string> = lora_library_entries(model_index)
+              if chosen == 0 or chosen > array.len(listed) {
+                generate_loras = []
+                selected_lora = 18446744073709551615
+                let _ = desk.set_text(session,"status","No LoRA")
+              } else {
+                let picked: string = string.copy(str.view(array.borrow(listed,chosen-1)))
+                var accepted: string = string.copy(str.view(picked))
+                var usable: bool = true
+                if not parameters.image_model(model_index) {
+                  match h3_lora.resolve_path(str.view(picked)) {
+                    ok(value) => { accepted = value },
+                    err(message) => { let _ = desk.set_text(session,"status",str.view(message))
+                      usable = false },
+                  }
+                }
+                if usable {
+                  // Generate admits one LoRA: picking another replaces it
+                  generate_loras = [parameters.LoraEntry {path:accepted,strength:1.0,enabled:true}]
+                  selected_lora = 0
+                  let _ = desk.set_text(session,"status",text.concat("LoRA added: ",str.view(path.basename(str.view(picked)))))
+                }
+              }
+              show_loras(session,generate_loras,selected_lora)
+              show_lora_choice(session,model_index,generate_loras)
+              continue
             }
             if id == "gen_model" {
               let previous_model = model_index
@@ -5561,10 +5662,12 @@ pub fn main(args: view<str>) -> i32
               }
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -5693,10 +5796,12 @@ pub fn main(args: view<str>) -> i32
               }
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -7689,6 +7794,7 @@ pub fn main(args: view<str>) -> i32
               generate_loras = kept
               selected_lora = 18446744073709551615
               show_loras(session,generate_loras,selected_lora)
+              show_lora_choice(session,model_index,generate_loras)
               continue
             }
             if id == "gen_clear_references" {
@@ -7787,10 +7893,12 @@ pub fn main(args: view<str>) -> i32
                 "Add a source video and character picture(s), then Build Prompt.")
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -7996,6 +8104,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -8055,6 +8164,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -8171,10 +8281,12 @@ pub fn main(args: view<str>) -> i32
               source_widgets(session,task_index)
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
