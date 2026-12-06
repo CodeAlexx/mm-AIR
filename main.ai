@@ -2343,6 +2343,12 @@ pub fn main(args: view<str>) -> i32
   task.scope {
     var hosts: array<task<proc.Exit>> = [task.spawn(desk.plan(session), fn=proc.start)]
     var generations: array<task<generation.Outcome>> = array.new()
+    // Batch: Generate runs again by itself until batch_total runs succeeded; Stop or a failure ends it.
+    var batch_count: u64 = 1
+    var batch_total: u64 = 0
+    var batch_done: u64 = 0
+    var batch_next: bool = false
+    var batch_synthetic: bool = false
     var copies: array<task<result<string, string>>> = array.new()
     var side_jobs: array<task<result<string, string>>> = array.new()
     var pack_jobs: array<task<result<string, string>>> = array.new()
@@ -3525,6 +3531,19 @@ pub fn main(args: view<str>) -> i32
                   }
                   let _ = desk.set_text(session, "gen_batch_status", "Completed")
                   let _ = desk.set_text(session, "gen_run_state", "Ready")
+                  if batch_total > 1 and not was_stopping {
+                    batch_done = batch_done + 1
+                    if batch_done < batch_total {
+                      batch_next = true
+                      let _ = desk.set_text(session, "gen_batch_status",
+                        text.concat("Batch ",text.concat(str.view(string.from_int(batch_done + 1)),
+                          text.concat(" of ",str.view(string.from_int(batch_total))))))
+                    } else {
+                      let _ = desk.set_text(session, "gen_batch_status",
+                        text.concat("Batch of ",text.concat(str.view(string.from_int(batch_total))," completed")))
+                      batch_total = 0
+                    }
+                  } else { batch_total = 0 }
                   generation_notification("MM-Air generation completed",
                     str.view(struct.borrow(completed,field=output)))
                   if movie_generation_active{
@@ -3643,6 +3662,8 @@ pub fn main(args: view<str>) -> i32
                     show_movie(session,safe,movie_state)
                     let _=desk.set_text(session,"movie_runtime",if was_stopping {"H3 take stopped"} else {"H3 take failed"})
                   }
+                  batch_total = 0
+                  batch_next = false
                   let state = if was_stopping {"Stopped"} else {"Failed"}
                   let _ = desk.set_text(session, "gen_batch_status", state)
                   let _ = desk.set_text(session, "gen_run_state", state)
@@ -3873,14 +3894,23 @@ pub fn main(args: view<str>) -> i32
           } else if safe_mode.unlocked(safe) {
             let _=desk.set_text(session,"settings_safe_status",str.view(safe_mode.status(safe)))
           }
-          var event: json.Document = match desk.next(session, 1000) {
+          let batch_ready: bool = batch_next and array.len(generations) == 0 and array.len(prompt_jobs) == 0
+          if batch_ready { batch_next = false
+            batch_synthetic = true }
+          var event: json.Document = if batch_ready {
+            match json.parse("{\"event\":\"action\",\"id\":\"generate_action\"}") {
+              ok(value) => value,
+              err(_) => { batch_synthetic = false
+                continue },
+            }
+          } else { match desk.next(session, 1000) {
             ok(item) => match item {
               some(value) => value,
               none => { continue },
             },
             err(problem) => { result_code = fail(problem)
               break },
-          }
+          } }
           let kind: string = desk.field(event, "event")
           // The Linux helper reports a text view by its own id; Movie's text views are
           // named <buffer>_view, so their edits reach the handlers keyed by the buffer id.
@@ -4990,6 +5020,11 @@ pub fn main(args: view<str>) -> i32
             continue
           }
           if kind == "change" {
+            if id=="gen_batch_count" {
+              let wanted: f64 = desk.number(event,"value")
+              batch_count = if wanted < 1.0 { 1 } else { cast.sat(wanted) }
+              continue
+            }
             if id=="settings_panel_width" or id=="settings_navigation_width" or id=="settings_navigation_height" {
               let size:u64=cast.sat(desk.number(event,"value"))
               if id=="settings_panel_width"{struct.set(local_settings,size,field=panel_width)}
@@ -6584,6 +6619,8 @@ pub fn main(args: view<str>) -> i32
                   ok(token) => {
                     if tasks.request(token) {
                       generation_stopping = true
+                      batch_total = 0
+                      batch_next = false
                       let _ = desk.set_bool(session, "generation_stop", "sensitive", false)
                       let _ = desk.set_text(session, "gen_run_state", "Stopping…")
                       let _ = desk.set_text(session, "gen_batch_status", "Stopping…")
@@ -8657,6 +8694,12 @@ pub fn main(args: view<str>) -> i32
             if id == "generate_action" or id == "queue_take" or id == "edit_run" or
                id=="edit_outpaint_preview_window" or
                id == "gen_save_parameters" {
+              if id == "generate_action" and not batch_synthetic and array.len(generations) == 0 {
+                batch_total = batch_count
+                batch_done = 0
+              }
+              if id != "generate_action" and array.len(generations) == 0 { batch_total = 0 }
+              batch_synthetic = false
               // Each press starts the timer from zero, also when the run is refused, so the
               // previous generation's time never stays on screen as if it were this one.
               if id!="gen_save_parameters" and array.len(generations)==0 {
