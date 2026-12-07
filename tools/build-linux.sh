@@ -31,12 +31,21 @@ ln -sfn "$app/desktop.ui" "$share/desktop.ui"
 ln -sfn "$app/desktop.css" "$share/desktop.css"
 ln -sfn "$app/presets/swap-masks.json" "$share/swap-masks.json"
 
-# The window host (air-ui) is AIR's GTK adapter, built once by AIR:
-#   AIR_BUILD_DIR=DIR $AIR_ROOT/toolkits/desktop/build.sh   ->  DIR/bin/air-ui
-if [[ ! -x $bin/air-ui ]]; then
-  for candidate in "$tools/bin/air-ui" "$air/build-dev/bin/air-ui"; do
-    if [[ -x $candidate ]]; then cp "$candidate" "$bin/air-ui"; break; fi
-  done
+# AIR's desktop/build.sh also honors AIR_BUILD_DIR for a separately built GTK host.
+presenters=("$tools/bin/air-ui" "$air/build-dev/bin/air-ui")
+if [[ -n ${AIR_BUILD_DIR:-} ]]; then
+  presenters=("$AIR_BUILD_DIR/bin/air-ui" "${presenters[@]}")
 fi
-[[ -x $bin/air-ui ]] || echo "note: $bin/air-ui is missing; build it with AIR's toolkits/desktop/build.sh and copy it there" >&2
+for presenter in "${presenters[@]}"; do
+  [[ -x $presenter ]] || continue
+  if [[ ! -x $bin/air-ui ]] || ! cmp -s "$presenter" "$bin/air-ui"; then
+    staged=$(mktemp "$bin/.air-ui.XXXXXXXX")
+    trap 'rm -f -- "$staged"' EXIT
+    install -m 755 -- "$presenter" "$staged"
+    mv -fT -- "$staged" "$bin/air-ui"
+    trap - EXIT
+  fi
+  break
+done
+[[ -x $bin/air-ui ]] || echo "note: build the GTK host with AIR's toolkits/desktop/build.sh and rerun this script" >&2
 echo "built $bin/mm-air"

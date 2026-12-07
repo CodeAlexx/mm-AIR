@@ -1142,8 +1142,10 @@ a 4,296,010,552-byte peak. Both returned `fully_unloaded=true`; no compute proce
 - Videos in the preview have play/pause, back to start, a seek bar and the time
   (GTK's own controls on Linux, the AIR Windows host's bar on Windows); a click on the
   video also plays or pauses.
-- On Windows, **Fullscreen** fills the current monitor with the video preview.
-  **Exit fullscreen** or **Esc** restores the gallery while playback keeps its position.
+- In the results gallery and Movie Maker, **Fullscreen** fills the current monitor
+  with the video preview. On Linux the button is in the upper-right corner of the
+  preview. **Exit fullscreen** or **Esc** returns to the studio at the same point
+  in playback.
 - Windows paints action buttons and the **−** and **+** controls inside numeric
   fields with the active theme during progress updates.
 - Selecting an image result enables **Reference**. This explicit
@@ -1247,9 +1249,10 @@ build/release/bin/mm-air        # or the launcher that sets the scratch folder
 ```
 
 The script also links `desktop.ui`, `desktop.css` and `presets/swap-masks.json` into
-`build/release/bin/share/mm-air`, where the app reads its screens, and copies AIR's
-window host `air-ui` beside the app when it is missing (built once by AIR's
-`toolkits/desktop/build.sh`). Windows builds use `tools/build-windows-app.cmd`.
+`build/release/bin/share/mm-air`, where the app reads its screens. It refreshes
+the installed GTK host from the selected AIR toolchain. If you build the host
+separately with AIR's `toolkits/desktop/build.sh`, pass the same `AIR_BUILD_DIR`
+to both scripts. Windows builds use `tools/build-windows-app.cmd`.
 
 Model locations are settings, saved in `~/.local/share/mm-air/runtime.json`
 (`%LOCALAPPDATA%\mm-air\runtime.json` on Windows) from the Settings screen; the same

@@ -363,7 +363,8 @@ assert 'task.spawn(video_work, fn=generation.run_kandinsky_video)' in video
 assert 'krea_session.run_to_png' in generate
 assert 'task.spawn(work,fn=generation.run_krea)' in main
 assert 'desk.clear_video(session,"result_video")' in main
-assert tree.find(".//object[@id='result_video']/style/class[@name='video-fullscreen']") is not None
+assert tree.find(".//object[@id='result_preview_overlay']//object[@id='result_video']/style/class[@name='video-fullscreen']") is not None
+assert tree.find(".//object[@class='GtkOverlay']/child/object[@id='movie_monitor_video']/style/class[@name='video-fullscreen']") is not None
 assert 'gen_use_image_reference' in main
 assert 'task.spawn(work,fn=prompt_lab.run)' in main
 assert 'prompt_lab.cancel' in main
