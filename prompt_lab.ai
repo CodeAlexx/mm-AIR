@@ -133,8 +133,11 @@ pub fn prepare_request(request: ref<prompt.Request>) -> result<unit,string> effe
     return result.err(text.concat("This Prompt Lab mode accepts up to ",
       text.concat(string.from_int(limit)," references")))
   }
+  // H3-Image generation with pictures: the model looks at them and writes a text-to-image prompt that recreates
+  // what they show. The generation has no pictures, so the prompt describes everything in words.
   if request.task == prompt.Task.H3Image and count != 0 {
-    return result.err("Use H3-Image edit to write a prompt based on pictures")
+    string.append(struct.borrow(request,field=instruction),
+      "\n\nThe attached pictures are only for you to look at. Write a text-to-image prompt that recreates what they show: describe the subject, appearance, clothing, pose, setting, lighting, colours, camera and style in words. Do not mention, number or refer to the pictures in the prompt.")
   }
   if request.task == prompt.Task.H3ImageEdit and count == 0 {
     return result.err("Add at least one source picture for H3-Image edit")

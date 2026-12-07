@@ -151,7 +151,11 @@ fn show_prompt_model(session: ref<desk.Session>, index: u32)
     string.copy(struct.borrow(availability,field=strategy))
   } else { string.copy(struct.borrow(availability,field=reason)) }
   let _ = desk.set_text(session,"prompt_availability",str.view(status))
-  let _ = desk.set_bool(session,"prompt_run","sensitive",availability.available)
+  // Run Qwen stays clickable; a model that is not ready says why here and again when Run is pressed.
+  let _ = desk.set_bool(session,"prompt_run","sensitive",true)
+  if not availability.available {
+    let _ = desk.set_text(session,"prompt_status",str.view(text.concat("This model is not ready: ",str.view(status))))
+  }
   ()
 }
 
@@ -533,6 +537,12 @@ fn recipe_event(session:ref<desk.Session>,prefix:str,id:str,event:ref<json.Docum
 }
 fn expander_index(name:str)->u64 effects{}{
   if name=="low"{1}else if name=="xhigh"{2}else if name=="qwen"{3}else{0}
+}
+
+// Prompt Lab messages: the line under Run Qwen and the window status line.
+fn prompt_say(session:ref<desk.Session>,message:str)->unit effects{alloc,net,time}{
+  let _=desk.set_text(session,"prompt_status",message)
+  let _=desk.set_text(session,"status",message)
 }
 
 fn update_qwen_edit_sources(session:ref<desk.Session>,safe:ref<safe_mode.State>,paths:ref<array<string>>,
@@ -3731,6 +3741,8 @@ pub fn main(args: view<str>) -> i32
             let elapsed = (time.monotonic_ns() - prompt_started) / 1000000000
             let _ = desk.set_text(session,"prompt_metrics",text.concat(
               "Qwen running · ",text.concat(str.view(string.from_int(elapsed))," s")))
+            let _ = desk.set_text(session,"prompt_status",text.concat(
+              "Qwen working · ",text.concat(str.view(string.from_int(elapsed))," s · loading the model, then writing (Cancel stops it)")))
             match task.wait_any(prompt_jobs,0) {
               some(_) => {
                 var completed = task.join(option.unwrap(array.pop(prompt_jobs)))
@@ -3863,6 +3875,8 @@ pub fn main(args: view<str>) -> i32
                       struct.borrow(completed,field=response))
                     show_prompt_session(session,prompt_state)
                     let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
+                    let _ = desk.set_text(session,"prompt_status",text.concat("Done · the result is in Current workprint · ",
+                      text.concat(str.view(string.from_int((time.monotonic_ns()-prompt_started)/1000000000))," s")))
                     match save_prompt_state(prompt_state,str.view(output_directory),false) {
                       ok(_) => {}, err(message) => { io.ewrite(text.concat(message,"\n")) },
                     }
@@ -3871,6 +3885,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_text(session,"prompt_residency","Unloaded · request failed")
                   let _ = desk.set_text(session,"prompt_metrics","No result admitted")
                   let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
+                  let _ = desk.set_text(session,"prompt_status",text.concat("Failed: ",struct.borrow(completed,field=message)))
                   if prompt_target == 1 {
                     swap_prompt_built = false
                     let _ = desk.set_text(session,"gen_swap_status",
@@ -7900,21 +7915,21 @@ pub fn main(args: view<str>) -> i32
                id == "prompt_shorten" or id == "prompt_cinematic" or
                id == "prompt_shot_list" {
               if array.len(prompt_jobs) != 0 {
-                let _ = desk.set_text(session,"status","A Qwen request is already running")
+                prompt_say(session,"A Qwen request is already running · wait for it or press Cancel")
                 continue
               }
               if array.len(generations) != 0 {
-                let _ = desk.set_text(session,"status","Wait for H3/Krea generation before loading Qwen")
+                prompt_say(session,"Not started: a generation is running on the GPU · Qwen starts after it finishes")
                 continue
               }
               if str.len(str.view(prompt_instruction)) == 0 {
-                let _ = desk.set_text(session,"status","Write a Prompt Lab instruction first")
+                prompt_say(session,"Not started: write an instruction first")
                 continue
               }
               let selected_model = prompt_lab.model(prompt_model_index)
               var availability = prompt_lab.discover(selected_model)
               if not availability.available {
-                let _ = desk.set_text(session,"status",struct.borrow(availability,field=reason))
+                prompt_say(session,str.view(text.concat("Not started: ",struct.borrow(availability,field=reason))))
                 continue
               }
               let _ = ref.swap(struct.borrow(prompt_state,field=model),selected_model)
@@ -7927,7 +7942,7 @@ pub fn main(args: view<str>) -> i32
                     str.view(prompt_instruction)){
                   ok(value)=>{effective_instruction=value},
                   err(message)=>{
-                    let _=desk.set_text(session,"status",message)
+                    prompt_say(session,str.view(text.concat("Not started: ",str.view(message))))
                     continue
                   },
                 }
@@ -7937,7 +7952,7 @@ pub fn main(args: view<str>) -> i32
               match prompt_lab.prepare_request(request) {
                 ok(_) => {},
                 err(message) => {
-                  let _ = desk.set_text(session,"status",str.view(message))
+                  prompt_say(session,str.view(text.concat("Not started: ",str.view(message))))
                   continue
                 },
               }
@@ -7957,8 +7972,8 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_bool(session,"prompt_cancel","sensitive",true)
               let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _ = desk.set_text(session,"prompt_metrics","Checking VRAM and loading one AIR model")
-              let _ = desk.set_text(session,"status",text.concat("Starting ",
-                str.view(prompt_types.model_name(selected_model))))
+              prompt_say(session,str.view(text.concat("Running ",text.concat(
+                str.view(prompt_types.model_name(selected_model))," · loading the model, then writing"))))
               continue
             }
             if id == "gen_pp_add" {
