@@ -1,0 +1,81 @@
+// An H3-Image character sheet run: the H3-Image picture, then the sheet's final size (shrunk with Lanczos, never
+// enlarged) and the optional sharpen. The prompt and render size come from charsheet.ai.
+module app.mm_air.charsheet_job
+import std.files as files
+import std.image as image
+import std.image_lanczos as image_input
+import std.text as text
+import "charsheet.ai" as sheet
+import "generate.ai" as generation
+import "h3image.ai" as h3image
+import "parameters.ai" as parameters
+
+pub type CharSheetJob = struct {render:h3image.H3ImageJob,final_index:u64,sharpen:bool}
+// The same sheet made by Qwen-Image-2.1 edit (or text to image when there are no pictures).
+pub type QwenSheetJob = struct {render:generation.QwenImageJob,final_index:u64,sharpen:bool}
+
+pub fn run_qwen(job:QwenSheetJob own)->generation.Outcome
+    effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{
+  var owned=job
+  let final_index=owned.final_index
+  let sharpen=owned.sharpen
+  var render=struct.replace(owned,generation.QwenImageJob{request:parameters.QwenImageRequest{prompt:string.new(),
+    output:string.new(),source:string.new(),references:[],width:0,height:0,steps:0,seed:0,scheduler:0,sampler:0,
+    schedule:0,eta:0.5,bongmath:true,enhance:false,loras:[]},
+    progress:generation.no_progress(),final_width:0,final_height:0},field=render)
+  var finished=generation.run_qwen_image(render)
+  finished_sheet(finished,final_index,sharpen)
+}
+
+pub fn run(job:CharSheetJob own)->generation.Outcome
+    effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{
+  var owned=job
+  let final_index=owned.final_index
+  let sharpen=owned.sharpen
+  var render=struct.replace(owned,h3image.H3ImageJob{request:parameters.h3image_defaults(),progress:generation.no_progress()},field=render)
+  var finished=h3image.run(render)
+  finished_sheet(finished,final_index,sharpen)
+}
+
+fn finished_sheet(done:generation.Outcome own,final_index:u64,sharpen:bool)->generation.Outcome effects{alloc,fs.read,fs.write}{
+  var finished=done
+  if not finished.succeeded {return finished}
+  match finish(str.view(finished.output),final_index,sharpen){
+    ok(note)=>{
+      if str.len(str.view(note))>0 {
+        let message=text.concat(str.view(finished.message),str.view(note))
+        let _=ref.swap(struct.borrow(finished,field=message),message)
+      }
+      finished
+    },
+    err(message)=>{
+      let failed=text.concat("Character sheet: ",str.view(message))
+      let _=ref.swap(struct.borrow(finished,field=message),failed)
+      finished.succeeded=false
+      finished
+    },
+  }
+}
+
+fn finish(file:str,final_index:u64,sharpen:bool)->result<string,string> effects{alloc,fs.read,fs.write}{
+  let data=match files.read_bytes(file){ok(value)=>value,err(_)=>{return result.err(string.copy("cannot read the sheet PNG"))},}
+  var surface=match image.decode_png(bytes.view(data)){ok(value)=>value,err(_)=>{return result.err(string.copy("cannot decode the sheet PNG"))},}
+  let width:u64=cast.wrap(surface.width)
+  let height:u64=cast.wrap(surface.height)
+  let size=sheet.final_size(final_index,width,height)
+  var note=string.new()
+  if size.width!=width or size.height!=height {
+    surface=match image_input.resize(surface,size.width,size.height){ok(value)=>value,err(message)=>{return result.err(message)},}
+    string.append(note," · saved at ")
+    string.append(note,str.view(string.from_int(size.width)))
+    string.append(note,"x")
+    string.append(note,str.view(string.from_int(size.height)))
+  }
+  if sharpen {
+    surface=sheet.sharpen(surface)
+    string.append(note," · sharpened")
+  }
+  if str.len(str.view(note))==0 {return result.ok(note)}
+  let png=image.encode_png(surface)
+  match files.write_bytes(file,bytes.view(png)){ok(_)=>result.ok(note),err(_)=>result.err(string.copy("cannot write the sheet PNG")),}
+}

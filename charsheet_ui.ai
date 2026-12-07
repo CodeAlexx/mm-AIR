@@ -1,0 +1,131 @@
+// Image Edit's character sheet controls (ids qwen_edit_cs_*): their values and the sheet they describe.
+module app.mm_air.charsheet_ui
+import std.json as json
+import std.math as math
+import std.text as text
+import "../AIR/toolkits/desktop/ui.ai" as desk
+import "charsheet.ai" as sheet
+
+pub type Settings = struct {enabled:bool,nsfw:bool,kind:u64,style:u64,notes:string,picture_notes:string,
+  default_layout:bool,views:sheet.Views,fit:bool,aspect:u64,megapixels:f64,final_index:u64,sharpen:bool}
+
+pub fn defaults()->Settings effects {alloc} {
+  Settings {enabled:false,nsfw:false,kind:0,style:0,notes:string.new(),picture_notes:string.new(),default_layout:true,
+    views:sheet.Views {front:true,back:true,left:true,right:true,tq_front:false,tq_back:false,
+      cu_front:true,cu_tq:false,cu_left:true,cu_right:true,cu_smile:true},
+    fit:true,aspect:sheet.default_aspect(),megapixels:16.0,final_index:0,sharpen:false}
+}
+
+fn choice(event:ref<json.Document>,count:u64)->option<u64> effects {alloc} {
+  let value:u64=cast.sat(desk.number(event,"value"))
+  if value<count {option.some(value)} else {option.none()}
+}
+
+// Takes a qwen_edit_cs_* event; false for any other id.
+pub fn event(settings:ref<Settings>,id:str,event:ref<json.Document>)->bool effects {alloc} {
+  if id=="qwen_edit_cs_enabled" {settings.enabled=desk.boolean(event,"value")
+    return true}
+  if id=="qwen_edit_cs_content" {
+    match choice(event,2){some(value)=>{settings.nsfw=value==1},none=>{},}
+    return true
+  }
+  if id=="qwen_edit_cs_type" {
+    match choice(event,4){some(value)=>{settings.kind=value},none=>{},}
+    return true
+  }
+  if id=="qwen_edit_cs_style" {
+    match choice(event,4){some(value)=>{settings.style=value},none=>{},}
+    return true
+  }
+  if id=="qwen_edit_cs_notes" {
+    let _=ref.swap(struct.borrow(settings,field=notes),desk.field(event,"value"))
+    return true
+  }
+  if id=="qwen_edit_cs_picture_notes" {
+    let _=ref.swap(struct.borrow(settings,field=picture_notes),desk.field(event,"value"))
+    return true
+  }
+  if id=="qwen_edit_cs_default_layout" {settings.default_layout=desk.boolean(event,"value")
+    return true}
+  if id=="qwen_edit_cs_fit" {settings.fit=desk.boolean(event,"value")
+    return true}
+  if id=="qwen_edit_cs_sharpen" {settings.sharpen=desk.boolean(event,"value")
+    return true}
+  if id=="qwen_edit_cs_aspect" {
+    match choice(event,sheet.aspect_count()){some(value)=>{settings.aspect=value},none=>{},}
+    return true
+  }
+  if id=="qwen_edit_cs_final" {
+    match choice(event,sheet.final_count()){some(value)=>{settings.final_index=value},none=>{},}
+    return true
+  }
+  if id=="qwen_edit_cs_megapixels" {
+    let value=desk.number(event,"value")
+    if value>=0.25 {settings.megapixels=value}
+    return true
+  }
+  let on=desk.boolean(event,"value")
+  let views=struct.borrow(settings,field=views)
+  if id=="qwen_edit_cs_view_front" {views.front=on
+    return true}
+  if id=="qwen_edit_cs_view_back" {views.back=on
+    return true}
+  if id=="qwen_edit_cs_view_left" {views.left=on
+    return true}
+  if id=="qwen_edit_cs_view_right" {views.right=on
+    return true}
+  if id=="qwen_edit_cs_view_tq_front" {views.tq_front=on
+    return true}
+  if id=="qwen_edit_cs_view_tq_back" {views.tq_back=on
+    return true}
+  if id=="qwen_edit_cs_view_cu_front" {views.cu_front=on
+    return true}
+  if id=="qwen_edit_cs_view_cu_tq" {views.cu_tq=on
+    return true}
+  if id=="qwen_edit_cs_view_cu_left" {views.cu_left=on
+    return true}
+  if id=="qwen_edit_cs_view_cu_right" {views.cu_right=on
+    return true}
+  if id=="qwen_edit_cs_view_cu_smile" {views.cu_smile=on
+    return true}
+  false
+}
+
+pub fn input(settings:ref<Settings>,count:u64,seed:u64)->sheet.Input effects {alloc} {
+  sheet.Input {notes:string.copy(str.view(settings.notes)),kind:settings.kind,default_layout:settings.default_layout,
+    seed:seed,views:settings.views,fit:settings.fit,style:settings.style,
+    picture_notes:string.copy(str.view(settings.picture_notes)),count:count,nsfw:settings.nsfw}
+}
+
+pub type Plan = struct {prompt:string,width:u64,height:u64}
+
+// qwen: worded for Qwen-Image-2.1 and rendered at no more than its largest size.
+pub fn plan(settings:ref<Settings>,count:u64,seed:u64,qwen:bool)->Plan effects {alloc} {
+  var wanted=input(settings,count,seed)
+  let built=sheet.build(wanted)
+  let megapixels=if qwen and settings.megapixels>sheet.qwen_max_megapixels() {sheet.qwen_max_megapixels()}
+    else {settings.megapixels}
+  let size=sheet.render_size(settings.aspect,megapixels,built.aspect)
+  let prompt=if qwen {sheet.qwen_wording(str.view(built.prompt),settings.kind,count)}
+    else {string.copy(str.view(built.prompt))}
+  Plan {prompt:prompt,width:size.width,height:size.height}
+}
+
+// "Renders 4992x3328 (15.8 MP), saved at 2048x1365" for the size line under the controls.
+pub fn size_note(settings:ref<Settings>,count:u64,qwen:bool)->string effects {alloc} {
+  let planned=plan(settings,count,0,qwen)
+  let saved=sheet.final_size(settings.final_index,planned.width,planned.height)
+  var out=string.copy("Renders ")
+  string.append(out,str.view(string.from_int(planned.width)))
+  string.append(out,"x")
+  string.append(out,str.view(string.from_int(planned.height)))
+  string.append(out," (")
+  string.append(out,str.view(math.format_fixed(cast.float(planned.width*planned.height)/1048576.0,1)))
+  string.append(out," MP), saved at ")
+  string.append(out,str.view(string.from_int(saved.width)))
+  string.append(out,"x")
+  string.append(out,str.view(string.from_int(saved.height)))
+  if qwen and settings.megapixels>sheet.qwen_max_megapixels() {string.append(out," · Qwen-Image-2.1 renders at most 4.2 MP")}
+  if count==0 {string.append(out," · no pictures: designs a new subject")}
+  out
+}

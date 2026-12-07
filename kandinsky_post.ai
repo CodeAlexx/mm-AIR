@@ -1,0 +1,147 @@
+// Restore / Upscale with AIR's Kandinsky upscalers. They run as their own programs, installed beside MM-Air.exe:
+//   kandinsky-sr.exe          Kandinsky ImageSR 2.0, pictures, x2 / x4 (toolkits/kandinsky-sr)
+//   kandinsky6-upscale.exe    Kandinsky 6.0 VSR, video, x2 / x4, 4 steps (models/kandinsky6/bin/upscale.ai)
+// The generation's GPU context is closed before they start, so they have the card to themselves.
+module app.mm_air.kandinsky_post
+import "runtime_config.ai" as runtime_config
+import std.files as files
+import std.path as path
+import std.process as proc
+import std.system as system
+import std.text as text
+
+// Restore / Upscale methods (gen_seedvr2_method), after SeedVR2 3B / 7B, RelayVSR 2x / 4x and H3 latent upscale.
+pub fn first_method()->u32 effects {} { 5 }
+pub fn video_method(method:u32)->bool effects {} { method==5 or method==6 }
+pub fn image_method(method:u32)->bool effects {} { method==7 or method==8 }
+pub fn scale_of(method:u32)->u64 effects {} { if method==6 or method==8 {4} else {2} }
+
+pub fn name_of(method:u32)->string effects {alloc} {
+  string.copy(if method==5{"Kandinsky VSR 2x"}else if method==6{"Kandinsky VSR 4x"}
+    else if method==7{"Kandinsky ImageSR 2x"}else{"Kandinsky ImageSR 4x"})
+}
+
+fn present(candidate:str)->bool effects {fs.meta} {
+  match files.exists(candidate){ok(found)=>found,err(_)=>false}
+}
+
+// The configured folder, else the first of E:/Models, C:/Models, D:/Models and ~/models that has it.
+fn weights(key:str,name:str)->result<string,string> effects {alloc,env,fs.read,fs.meta} {
+  match try runtime_config.value(key){
+    some(value)=>{if str.len(str.view(value))>0{return result.ok(value)}},
+    none=>{},}
+  let on_e=path.join("E:/Models",name)
+  if present(str.view(on_e)){return result.ok(on_e)}
+  let on_c=path.join("C:/Models",name)
+  if present(str.view(on_c)){return result.ok(on_c)}
+  let on_d=path.join("D:/Models",name)
+  if present(str.view(on_d)){return result.ok(on_d)}
+  match env.get("USERPROFILE"){
+    some(home)=>{let in_home=path.join(str.view(path.join(str.view(home),"models")),name)
+      if present(str.view(in_home)){return result.ok(in_home)}},
+    none=>{},}
+  result.err(text.concat(text.concat(text.concat("Kandinsky weights ",name)," not found; set "),key))
+}
+
+// The configured program, else the one installed beside MM-Air.exe.
+fn program(key:str,name:str)->result<string,string> effects {alloc,env,fs.read,fs.meta} {
+  match try runtime_config.value(key){
+    some(value)=>{if str.len(str.view(value))>0{return result.ok(value)}},
+    none=>{},}
+  let running=match system.executable_path(){ok(value)=>value,
+    err(_)=>{return result.ok(string.copy(name))},}
+  let beside=path.join(str.view(path.dirname(str.view(running))),name)
+  if present(str.view(beside)){return result.ok(beside)}
+  result.err(text.concat(name," is not installed beside MM-Air.exe"))
+}
+
+// foo.png -> foo-kandinsky-x2.png; foo.mp4 -> foo-kandinsky-x4.mp4
+pub fn output_for(source:str,scale:u64)->string effects {alloc} {
+  let extension=path.extension(source)
+  let stem=path.without_extension(source)
+  let named=text.concat(text.concat(str.view(stem),"-kandinsky-x"),str.view(string.from_int(scale)))
+  if str.len(str.view(extension))==0{return named}
+  if str.starts_with(str.view(extension),"."){text.concat(str.view(named),str.view(extension))}
+  else{text.concat(text.concat(str.view(named),"."),str.view(extension))}
+}
+
+fn run_logged(argv:array<string> own,what:str,log:str)->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process} {
+  let folder=path.dirname(log)
+  match proc.run(argv,str.view(folder),log,false){
+    ok(status)=>{
+      if proc.success(status){
+        let _=files.remove(log)
+        result.ok(())
+      }else{
+        result.err(text.concat(text.concat(what," failed: "),str.view(proc.tail(log,600))))
+      }
+    },
+    err(problem)=>result.err(text.concat(text.concat(what," did not start: "),problem.message)),
+  }
+}
+
+pub fn run_image(source:str,output:str,scale:u64,work:str)->result<unit,string>
+    effects {alloc,env,fs.meta,fs.read,fs.write,process} {
+  let exe=try program("MM_AIR_KANDINSKY_SR_EXE","kandinsky-sr.exe")
+  let model=try weights("MM_AIR_KANDINSKY_SR_DIR","Kandinsky-ImageSR-2.0")
+  let log=text.concat(output,".kandinsky.log")
+  let argv:array<string>=[exe,string.copy(source),string.copy(output),string.copy("--scale"),
+    string.from_int(scale),string.copy("--model"),model,string.copy("--work"),string.copy(work)]
+  run_logged(argv,"Kandinsky ImageSR",str.view(log))
+}
+
+fn read_count(file:str)->result<u64,string> effects {alloc,fs.read,fs.write} {
+  let found=match files.read_text(file){ok(value)=>value,err(_)=>{return result.err("ffprobe gave no frame count")},}
+  let _=files.remove(file)
+  match text.parse_u64(text.trim(str.view(found))){
+    some(value)=>result.ok(value),
+    none=>result.err(text.concat("ffprobe frame count: ",str.view(found))),
+  }
+}
+
+// Kandinsky 6 VSR takes 1 + 4k frames. Other clips are padded with copies of their last frame and cut back to
+// their own length afterwards, so every frame of the generation is kept.
+pub fn run_video(source:str,output:str,scale:u64,seed:u64,work:str)->result<unit,string>
+    effects {alloc,env,fs.meta,fs.read,fs.write,process} {
+  let exe=try program("MM_AIR_KANDINSKY_VSR_EXE","kandinsky6-upscale.exe")
+  let model=try weights("MM_AIR_KANDINSKY_VSR_DIR","Kandinsky-6.0-VSR-5s-Diffusers")
+  let log=text.concat(output,".kandinsky.log")
+  let probe=text.concat(output,".frames.txt")
+  let probe_argv:array<string>=[string.copy("ffprobe"),string.copy("-v"),string.copy("error"),
+    string.copy("-count_packets"),string.copy("-select_streams"),string.copy("v:0"),string.copy("-show_entries"),
+    string.copy("stream=nb_read_packets"),string.copy("-of"),string.copy("csv=p=0"),string.copy("-o"),
+    string.copy(str.view(probe)),string.copy(source)]
+  let _=try run_logged(probe_argv,"ffprobe",str.view(log))
+  let frames=try read_count(str.view(probe))
+  if frames==0{return result.err("The clip has no frames")}
+  let pad:u64=(4-((frames-1)%4))%4
+  if pad==0{
+    let argv:array<string>=[exe,string.copy(source),string.copy(output),string.copy("--scale"),
+      string.from_int(scale),string.copy("--seed"),string.from_int(seed),string.copy("--model"),model,
+      string.copy("--scratch"),string.copy(work)]
+    return run_logged(argv,"Kandinsky VSR",str.view(log))
+  }
+  let padded=path.join(work,"kandinsky-vsr-padded.mp4")
+  let upscaled=path.join(work,"kandinsky-vsr-upscaled.mp4")
+  let pad_filter=text.concat("tpad=stop_mode=clone:stop=",str.view(string.from_int(pad)))
+  let pad_argv:array<string>=[string.copy("ffmpeg"),string.copy("-nostdin"),string.copy("-v"),string.copy("error"),
+    string.copy("-y"),string.copy("-i"),string.copy(source),string.copy("-vf"),pad_filter,string.copy("-c:v"),
+    string.copy("libx264"),string.copy("-crf"),string.copy("10"),string.copy("-preset"),string.copy("medium"),
+    string.copy("-pix_fmt"),string.copy("yuv420p"),string.copy("-c:a"),string.copy("copy"),
+    string.copy(str.view(padded))]
+  let _=try run_logged(pad_argv,"Padding the clip",str.view(log))
+  let argv:array<string>=[exe,string.copy(str.view(padded)),string.copy(str.view(upscaled)),string.copy("--scale"),
+    string.from_int(scale),string.copy("--seed"),string.from_int(seed),string.copy("--model"),model,
+    string.copy("--scratch"),string.copy(work)]
+  let ran=run_logged(argv,"Kandinsky VSR",str.view(log))
+  let _=files.remove(str.view(padded))
+  let _=try ran
+  let cut_argv:array<string>=[string.copy("ffmpeg"),string.copy("-nostdin"),string.copy("-v"),string.copy("error"),
+    string.copy("-y"),string.copy("-i"),string.copy(str.view(upscaled)),string.copy("-frames:v"),
+    string.from_int(frames),string.copy("-c:v"),string.copy("libx264"),string.copy("-crf"),string.copy("12"),
+    string.copy("-preset"),string.copy("medium"),string.copy("-pix_fmt"),string.copy("yuv420p"),
+    string.copy("-c:a"),string.copy("copy"),string.copy(output)]
+  let cut=run_logged(cut_argv,"Cutting the clip back",str.view(log))
+  let _=files.remove(str.view(upscaled))
+  cut
+}

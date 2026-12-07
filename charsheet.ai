@@ -1,0 +1,542 @@
+// H3-Image character sheet: the prompt and sheet shape of the H3 Image Character Sheet v5.0 workflow, built
+// natively. Same texts (charsheet_texts.ai) and the same rules as the workflow's prompt builder, checked against an
+// evaluation of that graph (cs_oracle.py) on many settings. MM-Air adds an NSFW choice for designed characters.
+module app.mm_air.charsheet
+import std.text as text
+import std.math as math
+import std.draw as draw
+import "charsheet_texts.ai" as texts
+
+// Views in the workflow's order: body front, back, left side, right side, 3/4 front, 3/4 back;
+// close-ups front, 3/4, left, right, smiling.
+pub type Views = struct {front:bool,back:bool,left:bool,right:bool,tq_front:bool,tq_back:bool,
+  cu_front:bool,cu_tq:bool,cu_left:bool,cu_right:bool,cu_smile:bool}
+
+// kind: 0 Human, 1 Creature (two legs), 2 Four-legged, 3 Vehicle. style: 0 Match reference, 1 Photorealistic,
+// 2 Anime, 3 Cartoon / 3D. count: the number of uploaded pictures (0 = design a new subject).
+pub type Input = struct {notes:string,kind:u64,default_layout:bool,seed:u64,views:Views,fit:bool,style:u64,
+  picture_notes:string,count:u64,nsfw:bool}
+
+// aspect: width / height for the sheet, 0 = use the chosen aspect ratio.
+pub type Built = struct {prompt:string,aspect:f64}
+
+fn n(value:bool)->u64 effects {} { if value {1} else {0} }
+
+fn ceil_div(a:u64,b:u64)->u64 effects {} { (a+b-1)/b }
+
+// Line `index` of a text (0-based), "" past the end: the graph's ^(?:[^\n]*\n){index}([^\n]*).
+fn line_of(source:str,index:u64)->string effects {alloc} {
+  var parts=text.split(source,"\n")
+  if index>=array.len(parts){return string.new()}
+  string.copy(str.view(array.borrow(parts,index)))
+}
+
+fn byte_at(s:str,index:u64)->u8 effects {} { cast.bits(view.get(str.bytes(s),index)) }
+
+// Python's \s for the ASCII range.
+fn is_space(b:u8)->bool effects {} { b==32 or b==9 or b==10 or b==11 or b==12 or b==13 }
+
+fn blank(s:str)->bool effects {} {
+  var i:u64=0
+  loop{if i>=str.len(s){break}
+    if not is_space(byte_at(s,i)){return false}
+    i=i+1}
+  true
+}
+
+fn fill(template:str,a:str,b:str,c:str,d:str,e:str,f:str)->string effects {alloc} {
+  var out=text.replace(template,"{a}",a)
+  out=text.replace(str.view(out),"{b}",b)
+  out=text.replace(str.view(out),"{c}",c)
+  out=text.replace(str.view(out),"{d}",d)
+  out=text.replace(str.view(out),"{e}",e)
+  text.replace(str.view(out),"{f}",f)
+}
+
+// ---- picture notes: "1: no hat" -> "<Picture 1>: no hat." for pictures 1..max_picture
+
+type NoteLine = struct {ok:bool,picture:u8,change:string}
+
+fn note_line(line:str,max_picture:u64)->NoteLine effects {alloc} {
+  let none=NoteLine {ok:false,picture:0,change:string.new()}
+  let size=str.len(line)
+  var i:u64=0
+  loop{if i>=size{break}
+    let b=byte_at(line,i)
+    if b!=32 and b!=9{break}
+    i=i+1}
+  // optional "<"? "Picture"/"picture" then spaces or tabs
+  var at=i
+  var start=i
+  if at<size and byte_at(line,at)==60 {at=at+1}
+  if at<size and (byte_at(line,at)==80 or byte_at(line,at)==112) and at+7<=size and
+      str.slice(line,at+1,at+7)=="icture" {
+    at=at+7
+    loop{if at>=size{break}
+      let b=byte_at(line,at)
+      if b!=32 and b!=9{break}
+      at=at+1}
+    start=at
+  }
+  if start>=size{return none}
+  let digit=byte_at(line,start)
+  let number:u64=cast.wrap(digit)
+  if digit<49 or number-48>max_picture {return none}
+  var k=start+1
+  if k<size and byte_at(line,k)==62 {k=k+1}
+  loop{if k>=size{break}
+    let b=byte_at(line,k)
+    if b!=32 and b!=9{break}
+    k=k+1}
+  if k>=size{return none}
+  let sep=byte_at(line,k)
+  if sep!=58 and sep!=46 and sep!=41 and sep!=45 {return none}
+  k=k+1
+  loop{if k>=size{break}
+    let b=byte_at(line,k)
+    if b!=32 and b!=9{break}
+    k=k+1}
+  if k>=size or is_space(byte_at(line,k)){return none}
+  var end=size
+  loop{if end<=k{break}
+    let b=byte_at(line,end-1)
+    if b!=32 and b!=9{break}
+    end=end-1}
+  NoteLine {ok:true,picture:digit-48,change:string.copy(str.slice(line,k,end))}
+}
+
+// The changes text the graph appends to the notes ("" when there are none), and the note lines for the recap.
+type Changes = struct {text:string,lines:string}
+
+fn picture_changes(notes:str,count:u64)->Changes effects {alloc} {
+  if count<1 {return Changes {text:string.new(),lines:string.new()}}
+  let max_picture:u64=if count>9 {9} else {count}
+  let unified=text.replace(str.view(text.replace(notes,"\r\n","\n")),"\r","\n")
+  var parts=text.split(str.view(unified),"\n")
+  var lines:string=string.new()
+  var i:u64=0
+  loop{if i>=array.len(parts){break}
+    let found=note_line(str.view(array.borrow(parts,i)),max_picture)
+    if found.ok {
+      if str.len(str.view(lines))>0{string.append(lines," ")}
+      string.append(lines,"<Picture ")
+      let picture:u64=cast.wrap(found.picture)
+      string.append(lines,str.view(string.from_int(picture)))
+      string.append(lines,">: ")
+      string.append(lines,str.view(found.change))
+      let change=str.view(found.change)
+      let last=byte_at(change,str.len(change)-1)
+      if last!=46 and last!=33 and last!=63 {string.append(lines,".")}
+    }
+    i=i+1}
+  if str.len(str.view(lines))==0 {return Changes {text:string.new(),lines:string.new()}}
+  var labelled=text.concat(texts.changes_label(),str.view(lines))
+  string.append(labelled," ")
+  string.append(labelled,texts.headwear_sentence())
+  Changes {text:labelled,lines:lines}
+}
+
+// ---- rows
+
+fn panel_factor(kind:u64,row:u64)->f64 effects {} {
+  if kind<2 { return if row==4 {1.125} else {0.5625} }
+  if kind==2 { return if row<=2 {1.6} else if row==3 {0.6} else {0.7} }
+  if row<=2 {2.0} else {1.1}
+}
+
+fn inverse(kind:u64,row:u64,panels:u64)->f64 effects {} {
+  if panels==0 {return 0.0}
+  1.0/(cast.float(panels)*panel_factor(kind,row))
+}
+
+fn joined(parts:ref<array<string>>)->string effects {alloc} {
+  let count=array.len(parts)
+  var out=string.new()
+  var i:u64=0
+  loop{if i>=count{break}
+    if i>0 { string.append(out,if i==count-1 {"; and "} else {"; "}) }
+    string.append(out,str.view(array.borrow(parts,i)))
+    i=i+1}
+  out
+}
+
+fn height_line(kind:u64,s:ref<array<u64>>,row:u64,rows:u64)->u64 effects {} {
+  if rows==1 {return 9}
+  let total=inverse(kind,1,array.get(s,0))+inverse(kind,2,array.get(s,1))+inverse(kind,3,array.get(s,2))+
+    inverse(kind,4,array.get(s,3))
+  let share=inverse(kind,row,array.get(s,row-1))/total
+  n(share>0.225)+n(share>0.29166666666666663)+n(share>0.3666666666666667)+n(share>0.45)+n(share>0.55)+
+    n(share>0.6333333333333333)+n(share>0.7083333333333333)+n(share>0.775)
+}
+
+fn name_line(before:u64,rows:u64)->u64 effects {} {
+  if rows==1 {return 0}
+  if before==0 {return 1}
+  if before==rows-1 {return 5}
+  if rows==3 {return 2}
+  if before==1 {3} else {4}
+}
+
+// The nothing-uploaded style sentence of the head, replaced by the chosen style's sentence.
+fn replace_new_style(head:str,with:str)->string effects {alloc} {
+  match str.find(head,texts.style_find_new_prefix()){
+    none=>string.copy(head),
+    some(start)=>{
+      let after=start+str.len(texts.style_find_new_prefix())
+      match str.find(str.slice(head,after,str.len(head)),"."){
+        none=>string.copy(head),
+        some(dot)=>{
+          let rest=after+dot+1
+          let suffix=texts.style_find_new_suffix()
+          if rest+str.len(suffix)>str.len(head) or str.slice(head,rest,rest+str.len(suffix))!=suffix {
+            return string.copy(head)
+          }
+          var out=string.copy(str.slice(head,0,start))
+          string.append(out,with)
+          string.append(out,str.slice(head,rest+str.len(suffix),str.len(head)))
+          out
+        },
+      }
+    },
+  }
+}
+
+pub fn build(input:ref<Input>)->Built effects {alloc} {
+  let kind:u64=if input.kind>3 {3} else {input.kind}
+  let v=input.views
+  let nothing=input.count==0
+  let a=n(v.front)
+  let b=n(v.tq_front)
+  let c=n(v.left)
+  let d=n(v.right)
+  let e=n(v.tq_back)
+  let f=n(v.back)
+  let g=n(v.cu_front)
+  let h=n(v.cu_tq)
+  let i=n(v.cu_left)
+  let j=n(v.cu_right)
+  let k=n(v.cu_smile)
+  let m=input.default_layout
+  let custom=(not m) and (a+b+c+d+e+f+g+h+i+j+k>0)
+  // the row each view goes to (0 = not shown)
+  let body_limit:u64=if kind==2 {7} else {5}
+  let end_row:u64=if (a+f+g+h+i+j+k)>body_limit {3} else {4}
+  let four=c+d+b+e
+  let per_row:u64=if four==0 {0} else {ceil_div(four,ceil_div(four,if kind==2 {3} else {2}))}
+  let r_front:u64=if m or a==0 {0} else if kind<2 {1} else {end_row}
+  let r_tq_front:u64=if m or b==0 {0} else if kind<2 {1} else if (c+d)<per_row {1} else {2}
+  let r_left:u64=if m or c==0 {0} else if kind<2 {1} else if per_row>0 {1} else {2}
+  let r_right:u64=if m or d==0 {0} else if kind<2 {1} else if c<per_row {1} else {2}
+  let r_tq_back:u64=if m or e==0 {0} else if kind<2 {1} else if (c+d+b)<per_row {1} else {2}
+  let r_back:u64=if m or f==0 {0} else if kind<2 {1} else {end_row}
+  // (row, view line) in the order the views are named inside a row
+  var tagged:array<u64>=if kind>=2 {
+    [r_left,2,r_right,3,r_tq_front,1,r_tq_back,4,r_front,0,r_back,5]
+  } else {
+    [r_front,0,r_tq_front,1,r_left,2,r_right,3,r_tq_back,4,r_back,5]
+  }
+  array.push(tagged,if m or g==0 {0} else {4})
+  array.push(tagged,6)
+  array.push(tagged,if m or h==0 {0} else {4})
+  array.push(tagged,7)
+  array.push(tagged,if m or i==0 {0} else {4})
+  array.push(tagged,8)
+  array.push(tagged,if m or j==0 {0} else {4})
+  array.push(tagged,9)
+  array.push(tagged,if m or k==0 {0} else {4})
+  array.push(tagged,10)
+  let lines=texts.view_lines(kind)
+  var slots:array<u64>=[0,0,0,0]
+  var row_views:array<string>=[]
+  var row:u64=1
+  loop{if row>4{break}
+    var parts:array<string>=[]
+    var t:u64=0
+    loop{if t>=array.len(tagged){break}
+      if array.get(tagged,t)==row { array.push(parts,line_of(lines,array.get(tagged,t+1))) }
+      t=t+2}
+    array.set(slots,row-1,array.len(parts))
+    array.push(row_views,joined(parts))
+    row=row+1}
+  let s1=array.get(slots,0)
+  let s2=array.get(slots,1)
+  let s3=array.get(slots,2)
+  let s4=array.get(slots,3)
+  let rows=n(s1>0)+n(s2>0)+n(s3>0)+n(s4>0)
+  let total_views=s1+s2+s3+s4
+  var aspect:f64=0.0
+  if custom and input.fit {
+    let sum=inverse(kind,1,s1)+inverse(kind,2,s2)+inverse(kind,3,s3)+inverse(kind,4,s4)
+    let raw=1.0/sum
+    aspect=if raw>2.4 {2.4} else if raw<0.5 {0.5} else {raw}
+  }
+  let body_intro=line_of(lines,11)
+  let closeup_intro=line_of(lines,12)
+  let closing=line_of(lines,13)
+  var sentences:array<string>=[]
+  var before:u64=0
+  row=1
+  loop{if row>4{break}
+    let panels=array.get(slots,row-1)
+    let template=line_of(texts.row_templates(),panels)
+    let name=line_of(texts.row_names(),name_line(before,rows))
+    let height=line_of(texts.row_heights(),height_line(kind,slots,row,rows))
+    let intro=if row==4 {string.copy(str.view(closeup_intro))} else {string.copy(str.view(body_intro))}
+    array.push(sentences,fill(str.view(template),str.view(name),str.view(height),str.view(intro),
+      str.view(array.borrow(row_views,row-1)),"",""))
+    if panels>0 {before=before+1}
+    row=row+1}
+  let one=custom and total_views==1
+  let lone_closeup=one and (g+h+i+j+k)==1
+  var layout:string=if not custom {
+    string.copy(texts.default_layout(kind))
+  } else if one {
+    let framing=if lone_closeup {text.concat(str.view(line_of(texts.lone_closeup_framing(),kind))," ")}
+      else {string.new()}
+    fill(texts.one_view_layout(),str.view(array.borrow(row_views,0)),str.view(array.borrow(row_views,1)),
+      str.view(array.borrow(row_views,2)),str.view(array.borrow(row_views,3)),str.view(closing),str.view(framing))
+  } else {
+    let header=text.replace(str.view(line_of(texts.sheet_headers(),rows)),"{a}",
+      str.view(line_of(texts.view_totals(),total_views)))
+    fill(texts.custom_layout(),str.view(header),str.view(array.borrow(sentences,0)),
+      str.view(array.borrow(sentences,1)),str.view(array.borrow(sentences,2)),str.view(array.borrow(sentences,3)),
+      str.view(closing))
+  }
+  let subject=if nothing {texts.name_when_nothing(kind)} else {texts.subject_with_picture()}
+  layout=text.replace(str.view(layout),"[SUBJECT]",subject)
+  // the head, its style, the idea
+  var head=string.copy(if nothing {texts.nothing_uploaded(kind)} else {texts.uploaded(kind)})
+  if input.style>0 and input.style<=3 {
+    let base=(input.style-1)*4
+    let styles=texts.style_lines()
+    head=text.replace(str.view(head),texts.style_find_def(),str.view(line_of(styles,base)))
+    head=text.replace(str.view(head),texts.style_find_rel(),str.view(line_of(styles,base+1)))
+    head=text.replace(str.view(head),texts.style_find_kept(),str.view(line_of(styles,base+2)))
+    head=replace_new_style(str.view(head),str.view(line_of(styles,base+3)))
+  }
+  let changes=picture_changes(str.view(input.picture_notes),input.count)
+  let any_changes=not blank(str.view(changes.text))
+  var notes=if any_changes {
+    let trimmed=text.trim(str.view(input.notes))
+    text.trim(str.view(text.concat(str.view(text.concat(str.view(trimmed)," ")),str.view(changes.text))))
+  } else {string.copy(str.view(input.notes))}
+  let labelled=if blank(str.view(notes)) {string.new()} else {text.concat(texts.notes_label(),str.view(notes))}
+  let idea=if str.len(str.view(labelled))==0 {
+    let ideas=texts.ideas(kind)
+    line_of(ideas,input.seed%(text.count(ideas,"\n")+1))
+  } else {string.copy(texts.idea_with_notes())}
+  head=text.replace(str.view(head),"[IDEA]",str.view(idea))
+  if one {
+    var at:u64=0
+    loop{if at>=texts.one_view_rewrite_count(){break}
+      head=text.replace(str.view(head),texts.one_view_rewrite_find(at),texts.one_view_rewrite_with(at))
+      at=at+1}
+    if lone_closeup {
+      at=0
+      loop{if at>=texts.lone_closeup_rewrite_count(){break}
+        head=text.replace(str.view(head),texts.lone_closeup_rewrite_find(at),texts.lone_closeup_rewrite_with(at))
+        at=at+1}
+    }
+  }
+  var prompt=string.copy(str.view(head))
+  string.append(prompt," ")
+  string.append(prompt,str.view(labelled))
+  string.append(prompt,"\n\n")
+  string.append(prompt,str.view(layout))
+  let body_on=a+b+c+d+e+f
+  let closeups_on=g+h+i+j+k
+  if any_changes and not ((not m) and body_on>0 and closeups_on==0) {
+    string.append(prompt," ")
+    string.append(prompt,str.view(text.replace(texts.recap(),"{lines}",str.view(changes.lines))))
+  }
+  string.append(prompt," ")
+  string.append(prompt,content_sentence(input.nsfw,kind))
+  Built {prompt:prompt,aspect:aspect}
+}
+
+// MM-Air's content choice, added after the workflow's prompt. Safe for work keeps every view clothed; NSFW
+// allows nudity of an adult subject when the user's details ask for it.
+pub fn content_sentence(nsfw:bool,kind:u64)->str effects {} {
+  if kind==3 {
+    return if nsfw {"The sheet is for adult (NSFW) use; anything the user's details ask for is shown plainly in every view."}
+      else {"The sheet is safe for work, with no nudity and no sexual content anywhere."}
+  }
+  if nsfw {
+    "The sheet is for adult (NSFW) use: the subject is an adult, and nudity is allowed. When the user's details ask for it, the subject is shown nude or partly nude in every view, with natural, anatomically accurate detail that stays identical from view to view."
+  } else {
+    "The sheet is safe for work: the subject is fully clothed in every view, with no nudity and no sexual content."
+  }
+}
+
+// ---- sizes
+
+pub fn aspect_count()->u64 effects {} { 8 }
+pub fn default_aspect()->u64 effects {} { 1 }
+// width:height of an aspect list entry: 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9
+fn aspect_parts(index:u64)->array<f64> effects {alloc} {
+  if index==0 {return [1.0,1.0]}
+  if index==2 {return [2.0,3.0]}
+  if index==3 {return [4.0,3.0]}
+  if index==4 {return [3.0,4.0]}
+  if index==5 {return [16.0,9.0]}
+  if index==6 {return [9.0,16.0]}
+  if index==7 {return [21.0,9.0]}
+  [3.0,2.0]
+}
+
+fn round_to(value:f64,step:f64)->u64 effects {} {
+  let units=math.floor(value/step+0.5)
+  let whole:u64=cast.sat(units)
+  let step_whole:u64=cast.sat(step)
+  whole*step_whole
+}
+
+pub type Size = struct {width:u64,height:u64}
+
+// The render size: a fitted sheet shape at `megapixels`, or the aspect list entry (its 16 MP size, multiple of 8,
+// rescaled), both on a 32-pixel grid.
+pub fn render_size(aspect_index:u64,megapixels:f64,sheet_aspect:f64)->Size effects {alloc} {
+  let mp=if megapixels<0.25 {0.25} else {megapixels}
+  if sheet_aspect>0.0 {
+    let width=round_to(math.sqrt(mp*1048576.0*sheet_aspect),32.0)
+    let height=round_to(cast.float(width)/sheet_aspect,32.0)
+    return Size {width:width,height:height}
+  }
+  let parts=aspect_parts(aspect_index)
+  let ratio=array.get(parts,0)/array.get(parts,1)
+  let full_width=round_to(math.sqrt(16.0*1048576.0*ratio),8.0)
+  let full_height=round_to(cast.float(full_width)/ratio,8.0)
+  let factor=math.sqrt(mp/16.0)
+  Size {width:round_to(cast.float(full_width)*factor,32.0),height:round_to(cast.float(full_height)*factor,32.0)}
+}
+
+pub fn final_count()->u64 effects {} { 8 }
+// Final size list: 0 2048 px long side, 1 native, 2.. megapixel presets.
+fn final_megapixels(index:u64)->f64 effects {} {
+  if index==2 {return 2.3438}
+  if index==3 {return 3.9609}
+  if index==4 {return 6.0}
+  if index==5 {return 8.9121}
+  if index==6 {return 12.0195}
+  16.0986
+}
+
+// The saved size for a render: never larger than the render.
+pub fn final_size(index:u64,width:u64,height:u64)->Size effects {} {
+  if index==1 {return Size {width:width,height:height}}
+  if index==0 {
+    let long=if width>height {width} else {height}
+    if long<=2048 {return Size {width:width,height:height}}
+    let long_f:f64=cast.float(long)
+    let scale=2048.0/long_f
+    if width>=height {return Size {width:2048,height:round_to(cast.float(height)*scale,1.0)}}
+    return Size {width:round_to(cast.float(width)*scale,1.0),height:2048}
+  }
+  let pixels:f64=cast.float(width*height)
+  let render=pixels/1048576.0
+  let wanted=final_megapixels(index)
+  if wanted>=render-0.01 {return Size {width:width,height:height}}
+  let scale=math.sqrt(wanted/render)
+  Size {width:round_to(cast.float(width)*scale,8.0),height:round_to(cast.float(height)*scale,8.0)}
+}
+
+// Sharpen as the workflow does: radius 1, sigma 1, alpha 0.3, a 3x3 Gaussian with reflected edges;
+// out = image + 3 (image - blur), clamped. Alpha stays as it is.
+pub fn sharpen(source:ref<draw.Surface>)->draw.Surface effects {alloc} {
+  let width:u64=cast.wrap(source.width)
+  let height:u64=cast.wrap(source.height)
+  var out:array<byte>=[]
+  let edge=math.exp(-0.5)
+  let corner=math.exp(-1.0)
+  let total=1.0+4.0*edge+4.0*corner
+  var y:u64=0
+  loop{if y>=height{break}
+    let up:u64=if y==0 {if height>1 {1} else {0}} else {y-1}
+    let down:u64=if y+1>=height {if height>1 {y-1} else {y}} else {y+1}
+    var x:u64=0
+    loop{if x>=width{break}
+      let left:u64=if x==0 {if width>1 {1} else {0}} else {x-1}
+      let right:u64=if x+1>=width {if width>1 {x-1} else {x}} else {x+1}
+      var channel:u64=0
+      loop{if channel>=4{break}
+        let here=px(source,width,x,y,channel)
+        if channel==3 {array.push(out,byte_of(here))}
+        else {
+          let near=px(source,width,left,y,channel)+px(source,width,right,y,channel)+
+            px(source,width,x,up,channel)+px(source,width,x,down,channel)
+          let far=px(source,width,left,up,channel)+px(source,width,right,up,channel)+
+            px(source,width,left,down,channel)+px(source,width,right,down,channel)
+          let blur=(here+edge*near+corner*far)/total
+          array.push(out,byte_of(here+3.0*(here-blur)))
+        }
+        channel=channel+1}
+      x=x+1}
+    y=y+1}
+  draw.Surface {width:source.width,height:source.height,pixels:out}
+}
+
+fn px(source:ref<draw.Surface>,width:u64,x:u64,y:u64,channel:u64)->f64 effects {} {
+  let value:u8=cast.bits(array.get(source.pixels,(y*width+x)*4+channel))
+  cast.float(value)
+}
+
+fn byte_of(value:f64)->byte effects {} {
+  let clamped=if value<0.0 {0.0} else if value>255.0 {255.0} else {value}
+  let whole:u8=cast.sat(math.floor(clamped+0.5))
+  cast.bits(whole)
+}
+
+// ---- Qwen-Image-2.1 wording
+// The same sheet for Qwen-Image-2.1 edit, worded the way its own edit prompts are: pictures are <image1>, <image2>,
+// ... when there are two or more and "the input image" when there is one, the instruction leads with the operation,
+// and the subject is named in words instead of the <Subject N> tags.
+
+fn noun(kind:u64)->str effects {} {
+  if kind==1 {"creature"} else if kind==2 {"animal"} else if kind==3 {"vehicle"} else {"person"}
+}
+
+pub fn qwen_wording(prompt:str,kind:u64,count:u64)->string effects {alloc} {
+  let k:u64=if kind>3 {3} else {kind}
+  let thing=noun(k)
+  var named=string.copy("The ")
+  string.append(named,thing)
+  string.append(named," in <Picture 1> is <Subject 1>.")
+  var opening=string.copy(if k==3 {"Make a design reference sheet of the "} else {"Make a character reference sheet of the "})
+  string.append(opening,thing)
+  string.append(opening," in <Picture 1>.")
+  var out=text.replace(prompt,str.view(named),str.view(opening))
+  out=text.replace(str.view(out),"<Subject 1> is partially preserved; the ","The ")
+  out=text.replace(str.view(out),", is <Subject 2>.",", stays the same in every view.")
+  out=text.replace(str.view(out),"is <Subject 2>: ","is ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact art style that is transferred to ","The same art style is used for ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact art style of ","This art style is used for ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact look of ","This look is used for ")
+  if count<2 {
+    out=text.replace(str.view(out),"Any further pictures show this same <Subject 1> from other angles or in more detail. ","")
+  }
+  var same=string.copy("show this same ")
+  string.append(same,thing)
+  out=text.replace(str.view(out),"show this same <Subject 1>",str.view(same))
+  out=text.replace(str.view(out),"Any further pictures show","The other pictures show")
+  var the_thing=string.copy("the ")
+  string.append(the_thing,thing)
+  out=text.replace(str.view(out),"<Subject 1>",str.view(the_thing))
+  // one paragraph, as Qwen-Image-2.1's edit prompts are written
+  out=text.replace(str.view(out),"\n\n"," ")
+  out=text.replace(str.view(out),"\n"," ")
+  if count<2 {return text.replace(str.view(out),"<Picture 1>","the input image")}
+  var n:u64=1
+  loop{if n>9{break}
+    var tag=string.copy("<Picture ")
+    string.append(tag,str.view(string.from_int(n)))
+    string.append(tag,">")
+    var qwen_tag=string.copy("<image")
+    string.append(qwen_tag,str.view(string.from_int(n)))
+    string.append(qwen_tag,">")
+    out=text.replace(str.view(out),str.view(tag),str.view(qwen_tag))
+    n=n+1}
+  out
+}
+
+// Qwen-Image-2.1's largest sizes are about 4.2 MP (2048x2048).
+pub fn qwen_max_megapixels()->f64 effects {} { 4.19 }

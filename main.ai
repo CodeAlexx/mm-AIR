@@ -46,6 +46,7 @@ import ".air/deps/h3_repair/motion.ai" as repair_motion
 import ".air/deps/h3_repair/analyze.ai" as repair_analysis
 import "seedvr2_post.ai" as seedvr2_post
 import "relayvsr_post.ai" as relayvsr_post
+import "kandinsky_post.ai" as kandinsky_post
 import "h3_upscale_post.ai" as h3_upscale_post
 import "h3_chain_link.ai" as chain_link
 import "parameters.ai" as parameters
@@ -58,6 +59,8 @@ import "safe_mode.ai" as safe_mode
 import std.safe_media as safe_media
 import "prompt_lab.ai" as prompt_lab
 import "h3image.ai" as h3image
+import "charsheet_ui.ai" as charsheet_ui
+import "charsheet_job.ai" as charsheet_job
 import "ph3image.ai" as ph3image
 import "movie_project.ai" as movie
 import ".air/deps/prompt/types.ai" as prompt_types
@@ -148,7 +151,11 @@ fn show_prompt_model(session: ref<desk.Session>, index: u32)
     string.copy(struct.borrow(availability,field=strategy))
   } else { string.copy(struct.borrow(availability,field=reason)) }
   let _ = desk.set_text(session,"prompt_availability",str.view(status))
-  let _ = desk.set_bool(session,"prompt_run","sensitive",availability.available)
+  // Run Qwen stays clickable; a model that is not ready says why here and again when Run is pressed.
+  let _ = desk.set_bool(session,"prompt_run","sensitive",true)
+  if not availability.available {
+    let _ = desk.set_text(session,"prompt_status",str.view(text.concat("This model is not ready: ",str.view(status))))
+  }
   ()
 }
 
@@ -530,6 +537,12 @@ fn recipe_event(session:ref<desk.Session>,prefix:str,id:str,event:ref<json.Docum
 }
 fn expander_index(name:str)->u64 effects{}{
   if name=="low"{1}else if name=="xhigh"{2}else if name=="qwen"{3}else{0}
+}
+
+// Prompt Lab messages: the line under Run Qwen and the window status line.
+fn prompt_say(session:ref<desk.Session>,message:str)->unit effects{alloc,net,time}{
+  let _=desk.set_text(session,"prompt_status",message)
+  let _=desk.set_text(session,"status",message)
 }
 
 fn update_qwen_edit_sources(session:ref<desk.Session>,safe:ref<safe_mode.State>,paths:ref<array<string>>,
@@ -940,7 +953,7 @@ fn show_image_sampler(session:ref<desk.Session>,sampler:str,schedule:str,eta:f64
   let _=desk.set_number(session,"gen_image_schedule","selected",cast.float(parameters.sampler_schedule_index(schedule)))
   let _=desk.set_number(session,"gen_image_eta","value",eta)
   let _=desk.set_bool(session,"gen_image_bongmath","active",bongmath)
-  let _=desk.set_bool(session,"gen_image_cs_box","sensitive",active)
+  let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
   ()
 }
 
@@ -989,12 +1002,98 @@ fn lora_family(model: u32) -> str effects {} {
 fn lora_listed(model: u32, name: str) -> bool effects {} {
   str.starts_with(name,lora_family(model)) or (model == parameters.h3image_model_index() and str.starts_with(name,"h3-"))
 }
+// Every entry of the LoRA folder, read fresh each time: the selected model's own (by name) first, then all others.
+fn lora_names(model: u32, folder: str) -> array<string> effects {alloc,fs.read,fs.meta} {
+  var names: array<string> = match files.list_dir(folder) { ok(v) => v, err(_) => array.new(), }
+  var out: array<string> = array.new()
+  var rest: array<string> = array.new()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(names) { break }
+    let name: str = str.view(array.borrow(names,i))
+    if lora_listed(model,name) { array.push(out,string.copy(name)) } else { array.push(rest,string.copy(name)) }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    if i >= array.len(rest) { break }
+    array.push(out,string.copy(str.view(array.borrow(rest,i))))
+    i = i + 1
+  }
+  out
+}
 fn show_lora_library(session: ref<desk.Session>, model: u32) -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
   show_lora_library_into(session,"gen_lora_library",model)
 }
+// The library files listed for a model, as full paths (a .safetensors file, or for H3 / H3-Image a PEFT folder).
+fn lora_library_entries(model: u32) -> array<string> effects {alloc,env,fs.read,fs.meta} {
+  let folder: string = lora_library_folder()
+  var names: array<string> = lora_names(model,str.view(folder))
+  var out: array<string> = array.new()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(names) { break }
+    let name: str = str.view(array.borrow(names,i))
+    i = i + 1
+    let full: string = path.join(str.view(folder),name)
+    let file_entry: bool = text.ends_with(text.lower_ascii(name),".safetensors")
+    let folder_entry: bool = not file_entry and
+      (match files.exists(str.view(path.join(str.view(full),"adapter_model.safetensors"))) { ok(v) => v, err(_) => false, })
+    if file_entry or folder_entry { array.push(out,full) }
+  }
+  out
+}
+
+fn lora_entry_label(full: str) -> string effects {alloc} {
+  let name: string = path.basename(full)
+  if text.ends_with(text.lower_ascii(str.view(name)),".safetensors") { return string.copy(str.slice(str.view(name),0,str.len(str.view(name))-12)) }
+  name
+}
+
+// The LoRA drop-down of Generate: No LoRA, then the library entries of the model; the loaded LoRA is the selected one
+// Seed shows twice, in the left panel and under the prompt; both always show the same seed.
+fn show_seed_text(session: ref<desk.Session>, value: str) -> result<unit,string> effects {alloc,net,time} {
+  let _ = desk.set_text(session,"gen_seed_side",value)
+  desk.set_text(session,"gen_seed",value)
+}
+fn show_seed_random(session: ref<desk.Session>, value: bool) -> result<unit,string> effects {alloc,net,time} {
+  let _ = desk.set_bool(session,"gen_seed_side_random","active",value)
+  desk.set_bool(session,"gen_seed_random","active",value)
+}
+
+// (a LoRA added with Browse files is not in the library and shows as No LoRA in the drop-down, but stays loaded).
+fn show_lora_choice(session: ref<desk.Session>, model: u32, entries: ref<array<parameters.LoraEntry>>)
+    -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
+  var listed: array<string> = lora_library_entries(model)
+  let loaded: string = if array.len(entries) > 0 { string.copy(str.view(struct.borrow(array.borrow(entries,0),field=path))) } else { string.new() }
+  var command = desk.command("items","gen_lora_choice")
+  var selected: u64 = 0
+  codec.key(command,"items")
+  codec.begin_array(command)
+  codec.begin_object(command)
+  codec.field_text(command,"key","")
+  codec.field_text(command,"label","No LoRA")
+  codec.end_object(command)
+  var i: u64 = 0
+  loop {
+    if i >= array.len(listed) { break }
+    let full: str = str.view(array.borrow(listed,i))
+    if str.len(str.view(loaded)) != 0 and (full == str.view(loaded) or
+        str.view(path.normalize(full)) == str.view(path.normalize(str.view(loaded)))) { selected = i + 1 }
+    codec.begin_object(command)
+    codec.field_text(command,"key",full)
+    codec.field_text(command,"label",str.view(lora_entry_label(full)))
+    codec.end_object(command)
+    i = i + 1
+  }
+  codec.end_array(command)
+  codec.field_u64(command,"selected",selected)
+  let _ = desk.submit(session,command)
+}
+
 fn show_lora_library_into(session: ref<desk.Session>, id: str, model: u32) -> unit effects {alloc,env,fs.read,fs.meta,net,time} {
   let folder: string = lora_library_folder()
-  var names: array<string> = match files.list_dir(str.view(folder)) { ok(v) => v, err(_) => array.new(), }
+  var names: array<string> = lora_names(model,str.view(folder))
   var command = desk.command("items",id)
   codec.key(command,"items")
   codec.begin_array(command)
@@ -1003,12 +1102,11 @@ fn show_lora_library_into(session: ref<desk.Session>, id: str, model: u32) -> un
     if i >= array.len(names) { break }
     let name: str = str.view(array.borrow(names,i))
     i = i + 1
-    if not lora_listed(model,name) { continue }
     let full: string = path.join(str.view(folder),name)
     // a single .safetensors file, or (H3 and H3-Image, whose loader reads the folder) a PEFT folder with
     // adapter_model.safetensors and adapter_config.json, as AIR's trainers save LoRA and LoKr
     let file_entry: bool = text.ends_with(text.lower_ascii(name),".safetensors")
-    let folder_entry: bool = not file_entry and (model == parameters.h3image_model_index() or lora_family(model) == "h3-") and
+    let folder_entry: bool = not file_entry and
       (match files.exists(str.view(path.join(str.view(full),"adapter_model.safetensors"))) { ok(v) => v, err(_) => false, })
     if not file_entry and not folder_entry { continue }
     codec.begin_object(command)
@@ -1113,7 +1211,7 @@ fn apply_parameter_widgets(session: ref<desk.Session>, request: ref<h3.Request>,
   let _ = desk.set_number(session, "gen_transformer_projection", "selected", cast.float(request.transformer_projection))
   let _ = desk.set_number(session, "gen_attention", "selected", cast.float(request.attention))
   let _ = desk.set_number(session, "gen_resolution", "selected", cast.float(request.resolution))
-  let _ = desk.set_text(session, "gen_seed", string.from_int(request.seed))
+  let _ = show_seed_text(session,string.from_int(request.seed))
   let geometry = request.geometry
   let _ = desk.set_number(session, "gen_width", "value", cast.float(geometry.width))
   let _ = desk.set_number(session, "gen_height", "value", cast.float(geometry.height))
@@ -1328,6 +1426,7 @@ fn clear_result_view(session:ref<desk.Session>,safe:ref<safe_mode.State>) -> uni
   let _ = desk.set_bool(session,"result_placeholder","visible",true)
   let _ = desk.set_bool(session,"result_empty_title","visible",true)
   let _ = desk.set_bool(session,"gen_copy_downloads","sensitive",false)
+  let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
   let _ = desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_image_reference","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_swap_character","sensitive",false)
@@ -1357,6 +1456,7 @@ fn show_result(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
   } else { let _ = safe_mode.play(session,safe,"result_video", filename) }
   let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", true)
   let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", true)
+  let _ = desk.set_bool(session,"gen_upscale_result","sensitive",true)
   let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", is_image)
   let _ = desk.set_bool(session, "gen_use_swap_character", "sensitive", is_image)
   let _ = desk.set_bool(session,"gen_delete_result","sensitive",true)
@@ -1387,6 +1487,7 @@ fn show_source(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
       show_result_details(session,"")
       let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", false)
       let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", false)
+      let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
       let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", false)
       let _ = desk.set_bool(session, "gen_use_swap_character", "sensitive", false)
       let _ = desk.set_bool(session, "gen_side_by_side", "visible", false)
@@ -2158,6 +2259,7 @@ pub fn main(args: view<str>) -> i32
   var qwen_edit_fibo_int8:bool=false
   // true: Image Edit runs MiniMax H3-Image (model list entry 3); fibo and this are never both true.
   var qwen_edit_h3image:bool=false
+  var qwen_edit_sheet:charsheet_ui.Settings=charsheet_ui.defaults()
   // true: Image Edit runs P-H3-Image (model list entry 4); never true together with the two above.
   var qwen_edit_ph3image:bool=false
   // P-H3-Image edit size: 0 keeps Picture 1's size, 1.. are parameters.ph3image_edit_size(n-1), the entry after the
@@ -2253,6 +2355,9 @@ pub fn main(args: view<str>) -> i32
   var relayvsr_progress_file:string=string.new()
   var relayvsr_variant:u32=0
   var relayvsr_size:u32=0
+  // Restore / Upscale method 5..8 (Kandinsky VSR / ImageSR), else 0; see kandinsky_post.ai.
+  var kandinsky_method:u32=0
+  var kandinsky_picture_job:bool=false
   var prompt_state = prompt_session.create(prompt_types.ModelChoice.Qwen3VL4B)
   var prompt_instruction: string = string.copy("Expand this into a cinematic H3 prompt.")
   var prompt_model_index: u32 = 0
@@ -2312,6 +2417,12 @@ pub fn main(args: view<str>) -> i32
   task.scope {
     var hosts: array<task<proc.Exit>> = [task.spawn(desk.plan(session), fn=proc.start)]
     var generations: array<task<generation.Outcome>> = array.new()
+    // Batch: Generate runs again by itself until batch_total runs succeeded; Stop or a failure ends it.
+    var batch_count: u64 = 1
+    var batch_total: u64 = 0
+    var batch_done: u64 = 0
+    var batch_next: bool = false
+    var batch_synthetic: bool = false
     var copies: array<task<result<string, string>>> = array.new()
     var side_jobs: array<task<result<string, string>>> = array.new()
     var pack_jobs: array<task<result<string, string>>> = array.new()
@@ -2358,8 +2469,8 @@ pub fn main(args: view<str>) -> i32
         match settings.apply(session,local_settings){ok(_)=>{},
           err(problem)=>{let _=desk.set_text(session,"settings_status",problem)},}
         safe_mode.show(session,safe,str.view(lora_library_folder()))
-        let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
-        let _=desk.set_bool(session,"gen_seed_random","active",generate_random_seed)
+        let _=show_seed_text(session,str.view(string.from_int(seed)))
+        let _=show_seed_random(session,generate_random_seed)
         let initial_qwen_edit_seed:i64=cast.sat(qwen_edit_seed)
         let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(
           initial_qwen_edit_seed)))
@@ -2387,6 +2498,7 @@ pub fn main(args: view<str>) -> i32
           generate_loras = []
           selected_lora = 18446744073709551615
           show_loras(session,generate_loras,selected_lora)
+          show_lora_choice(session,model_index,generate_loras)
           lora_editor(session,generate_loras,selected_lora)
           lora_family_now = string.copy(lora_family(model_index))
         }
@@ -2479,7 +2591,7 @@ pub fn main(args: view<str>) -> i32
                 match klein_seed{some(value)=>{
                   seed=value
                   seed_valid=true
-                  let _=desk.set_text(session,"gen_seed",string.from_int(seed))},none=>{},}
+                  let _=show_seed_text(session,string.from_int(seed))},none=>{},}
                 if klein_width!=0 and klein_height!=0 and parameters.image_model(model_index){
                   width=klein_width
                   height=klein_height
@@ -2627,7 +2739,7 @@ pub fn main(args: view<str>) -> i32
                       cast.float(qwen_image_scheduler))
                     show_qwen_turbo(session,qwen_turbo)
                     show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     show_qwen_recipe(session,qwen_image_scheduler,qwen_image_sampler)
                     let _=desk.set_text(session,"gen_prompt_buffer",str.view(prompt))
                     enhance_prompt=request.enhance
@@ -2639,8 +2751,9 @@ pub fn main(args: view<str>) -> i32
                     model_widgets(session,parameters.qwen_image_model_index(),character_sheet_mode,generation_mode)
                     show_lora_library(session,parameters.qwen_image_model_index())
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now=string.copy(lora_family(model_index))
                     geometry_widgets(session,width,height,seconds,false,true)
@@ -2703,6 +2816,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras=[]
                     selected_lora=18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                     prompt=string.copy(struct.borrow(request,field=prompt))
@@ -2724,7 +2838,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     let _=desk.set_bool(session,"gen_ph3image_upsample","active",generate_ph3_upsample)
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
@@ -2789,8 +2903,9 @@ pub fn main(args: view<str>) -> i32
                     }
                     model_index=parameters.h3image_model_index()
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
                     seed=cast.sat(request.seed)
                     seed_valid=true
@@ -2815,13 +2930,14 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     let _=desk.set_number(session,"gen_h3image_expander","selected",cast.float(expander_index(str.view(generate_expander))))
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
                     show_lora_library(session,model_index)
                     lora_family_now = string.copy(lora_family(model_index))
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     geometry_widgets(session,width,height,seconds,false,true)
                     select_mode(session,"generate")
@@ -2878,8 +2994,9 @@ pub fn main(args: view<str>) -> i32
                     }
                     model_index=parameters.fibo_dev_model_index()
                     generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                    selected_lora=18446744073709551615
+                    selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     prompt=string.copy(struct.borrow(request,field=prompt))
                     seed=cast.sat(request.seed)
                     seed_valid=true
@@ -2898,7 +3015,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                     let _=desk.set_number(session,"gen_width","value",cast.float(width))
                     let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                    let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                    let _=show_seed_text(session,string.from_int(seed))
                     let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                     model_widgets(session,model_index,character_sheet_mode,generation_mode)
                     show_lora_library(session,model_index)
@@ -2908,6 +3025,7 @@ pub fn main(args: view<str>) -> i32
                       generate_loras = []
                       selected_lora = 18446744073709551615
                       show_loras(session,generate_loras,selected_lora)
+                      show_lora_choice(session,model_index,generate_loras)
                       lora_editor(session,generate_loras,selected_lora)
                       lora_family_now = string.copy(lora_family(model_index))
                     }
@@ -2936,8 +3054,9 @@ pub fn main(args: view<str>) -> i32
                   model_index=option.unwrap(parameters.moss_model_index_of(
                     str.view(struct.borrow(request,field=model))))
                   generate_loras=parameters.clone_loras(struct.borrow(request,field=loras))
-                  selected_lora=18446744073709551615
+                  selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   prompt=string.copy(struct.borrow(request,field=prompt))
                   seed=cast.sat(request.seed)
                   seed_valid=true
@@ -2956,7 +3075,7 @@ pub fn main(args: view<str>) -> i32
                   let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
                   let _=desk.set_number(session,"gen_width","value",cast.float(width))
                   let _=desk.set_number(session,"gen_height","value",cast.float(height))
-                  let _=desk.set_text(session,"gen_seed",string.from_int(seed))
+                  let _=show_seed_text(session,string.from_int(seed))
                   let _=desk.set_text(session,"gen_prompt_buffer",prompt)
                   model_widgets(session,model_index,character_sheet_mode,generation_mode)
                   show_lora_library(session,model_index)
@@ -2966,6 +3085,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -2984,8 +3104,9 @@ pub fn main(args: view<str>) -> i32
                 ok(restored) => {
                   var request = restored
                   generate_loras = parameters.clone_loras(struct.borrow(request,field=loras))
-                  selected_lora = 18446744073709551615
+                  selected_lora=if array.len(generate_loras)>0{0}else{18446744073709551615}
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   if not parameters.image_model(model_index) {
                     saved_h3_width = width
                     saved_h3_height = height
@@ -3008,7 +3129,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_number(session,"gen_resolution","selected",cast.float(resolution_index))
                   let _ = desk.set_number(session,"gen_width","value",cast.float(width))
                   let _ = desk.set_number(session,"gen_height","value",cast.float(height))
-                  let _ = desk.set_text(session,"gen_seed",string.from_int(seed))
+                  let _ = show_seed_text(session,string.from_int(seed))
                   let _ = desk.set_text(session,"gen_prompt_buffer",prompt)
                   character_sheet_mode = character_sheet.off()
                   let _ = desk.set_number(session,"gen_character_sheet_mode","selected",0.0)
@@ -3056,6 +3177,7 @@ pub fn main(args: view<str>) -> i32
                   struct.borrow(restored_parameters,field=loras))
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 var empty_restored_references: array<string> = []
                 var restored: h3.Request = ref.swap(
                   struct.borrow(restored_parameters,field=request),
@@ -3404,6 +3526,8 @@ pub fn main(args: view<str>) -> i32
                 generation_stop_enabled = false
                 let _ = desk.set_bool(session, "generation_stop", "sensitive", false)
                 relayvsr_progress_file=string.new()
+                let finished_kandinsky=kandinsky_picture_job
+                kandinsky_picture_job=false
                 var completed: generation.Outcome = task.join(
                   option.unwrap(array.pop(generations)))
                 match array.pop(progress_receivers) {
@@ -3483,6 +3607,45 @@ pub fn main(args: view<str>) -> i32
                   }
                   let _ = desk.set_text(session, "gen_batch_status", "Completed")
                   let _ = desk.set_text(session, "gen_run_state", "Ready")
+                  if finished_kandinsky {
+                  } else if batch_total > 1 and not was_stopping {
+                    batch_done = batch_done + 1
+                    if batch_done < batch_total {
+                      batch_next = true
+                      let _ = desk.set_text(session, "gen_batch_status",
+                        text.concat("Batch ",text.concat(str.view(string.from_int(batch_done + 1)),
+                          text.concat(" of ",str.view(string.from_int(batch_total))))))
+                    } else {
+                      let _ = desk.set_text(session, "gen_batch_status",
+                        text.concat("Batch of ",text.concat(str.view(string.from_int(batch_total))," completed")))
+                      batch_total = 0
+                    }
+                  } else { batch_total = 0 }
+                  if not finished_kandinsky and not was_stopping and not qwen_edit_active and
+                      not movie_generation_active and seedvr2_enabled and seedvr2_run_after and
+                      kandinsky_post.image_method(kandinsky_method) and
+                      text.ends_with(struct.borrow(completed,field=output),".png") {
+                    let scale=kandinsky_post.scale_of(kandinsky_method)
+                    match channel.open(128,1024){
+                      ok(value)=>{
+                        var receiver=value
+                        var picture_work=generation.KandinskyPictureJob{
+                          source:string.copy(struct.borrow(completed,field=output)),
+                          output:kandinsky_post.output_for(struct.borrow(completed,field=output),scale),
+                          scale:scale,progress:generation_ticket(receiver,str.view(generation_session_tag))}
+                        array.push(progress_receivers,receiver)
+                        array.push(generations,task.spawn(picture_work,fn=generation.run_kandinsky_picture))
+                        kandinsky_picture_job=true
+                        generation_started=time.monotonic_ns()
+                        let _ = desk.set_bool(session, "generate_action", "sensitive", false)
+                        let _ = desk.set_text(session, "gen_run_state", "Upscaling")
+                        generation_status(session,str.view(text.concat(str.view(kandinsky_post.name_of(kandinsky_method)),
+                          ": upscaling the picture")))
+                      },
+                      err(problem)=>{var held=problem
+                        generation_status(session,str.view(channel.message(held)))},
+                    }
+                  }
                   generation_notification("MM-Air generation completed",
                     str.view(struct.borrow(completed,field=output)))
                   if movie_generation_active{
@@ -3601,6 +3764,8 @@ pub fn main(args: view<str>) -> i32
                     show_movie(session,safe,movie_state)
                     let _=desk.set_text(session,"movie_runtime",if was_stopping {"H3 take stopped"} else {"H3 take failed"})
                   }
+                  batch_total = 0
+                  batch_next = false
                   let state = if was_stopping {"Stopped"} else {"Failed"}
                   let _ = desk.set_text(session, "gen_batch_status", state)
                   let _ = desk.set_text(session, "gen_run_state", state)
@@ -3620,6 +3785,8 @@ pub fn main(args: view<str>) -> i32
             let elapsed = (time.monotonic_ns() - prompt_started) / 1000000000
             let _ = desk.set_text(session,"prompt_metrics",text.concat(
               "Qwen running · ",text.concat(str.view(string.from_int(elapsed))," s")))
+            let _ = desk.set_text(session,"prompt_status",text.concat(
+              "Qwen working · ",text.concat(str.view(string.from_int(elapsed))," s · loading the model, then writing (Cancel stops it)")))
             match task.wait_any(prompt_jobs,0) {
               some(_) => {
                 var completed = task.join(option.unwrap(array.pop(prompt_jobs)))
@@ -3752,6 +3919,8 @@ pub fn main(args: view<str>) -> i32
                       struct.borrow(completed,field=response))
                     show_prompt_session(session,prompt_state)
                     let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
+                    let _ = desk.set_text(session,"prompt_status",text.concat("Done · the result is in Current workprint · ",
+                      text.concat(str.view(string.from_int((time.monotonic_ns()-prompt_started)/1000000000))," s")))
                     match save_prompt_state(prompt_state,str.view(output_directory),false) {
                       ok(_) => {}, err(message) => { io.ewrite(text.concat(message,"\n")) },
                     }
@@ -3760,6 +3929,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_text(session,"prompt_residency","Unloaded · request failed")
                   let _ = desk.set_text(session,"prompt_metrics","No result admitted")
                   let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
+                  let _ = desk.set_text(session,"prompt_status",text.concat("Failed: ",struct.borrow(completed,field=message)))
                   if prompt_target == 1 {
                     swap_prompt_built = false
                     let _ = desk.set_text(session,"gen_swap_status",
@@ -3831,20 +4001,34 @@ pub fn main(args: view<str>) -> i32
           } else if safe_mode.unlocked(safe) {
             let _=desk.set_text(session,"settings_safe_status",str.view(safe_mode.status(safe)))
           }
-          var event: json.Document = match desk.next(session, 1000) {
+          let batch_ready: bool = batch_next and array.len(generations) == 0 and array.len(prompt_jobs) == 0
+          if batch_ready { batch_next = false
+            batch_synthetic = true }
+          var event: json.Document = if batch_ready {
+            match json.parse("{\"event\":\"action\",\"id\":\"generate_action\"}") {
+              ok(value) => value,
+              err(_) => { batch_synthetic = false
+                continue },
+            }
+          } else { match desk.next(session, 1000) {
             ok(item) => match item {
               some(value) => value,
               none => { continue },
             },
             err(problem) => { result_code = fail(problem)
               break },
-          }
+          } }
           let kind: string = desk.field(event, "event")
           // The Linux helper reports a text view by its own id; Movie's text views are
           // named <buffer>_view, so their edits reach the handlers keyed by the buffer id.
           let raw_id: string = desk.field(event, "id")
           let id: string = if text.ends_with(str.view(raw_id),"_view"){
-            text.replace(str.view(raw_id),"_view","_buffer")}else{raw_id}
+            text.replace(str.view(raw_id),"_view","_buffer")}
+            // Seed shows twice (left panel and under the prompt): one seed
+            else if raw_id=="gen_seed_side"{string.copy("gen_seed")}
+            else if raw_id=="gen_seed_side_randomize"{string.copy("gen_seed_randomize")}
+            else if raw_id=="gen_seed_side_random"{string.copy("gen_seed_random")}
+            else{string.copy(str.view(raw_id))}
           // ---- Audio chopper (chopper.ai): its own screen; "Use in Generate" hands one segment over.
           if chopper.owns(str.view(id)) {
             var reply = chopper.handle(session,chop_state,event,str.view(kind),str.view(id),str.view(output_directory))
@@ -4231,6 +4415,7 @@ pub fn main(args: view<str>) -> i32
                   }
                 }
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
               }
               if id == "gen_load_parameters" {
                 match files.read_text(selected) {
@@ -4789,6 +4974,7 @@ pub fn main(args: view<str>) -> i32
                   generate_loras = [parameters.LoraEntry {path:accepted,strength:1.0,enabled:true}]
                   selected_lora = 0
                   show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
                   lora_editor(session,generate_loras,selected_lora)
                   let _ = desk.set_text(session,"status",text.concat("LoRA added: ",str.view(path.basename(str.view(picked)))))
                 }
@@ -4946,6 +5132,11 @@ pub fn main(args: view<str>) -> i32
             continue
           }
           if kind == "change" {
+            if id=="gen_batch_count" {
+              let wanted: f64 = desk.number(event,"value")
+              batch_count = if wanted < 1.0 { 1 } else { cast.sat(wanted) }
+              continue
+            }
             if id=="settings_panel_width" or id=="settings_navigation_width" or id=="settings_navigation_height" {
               let size:u64=cast.sat(desk.number(event,"value"))
               if id=="settings_panel_width"{struct.set(local_settings,size,field=panel_width)}
@@ -4964,8 +5155,7 @@ pub fn main(args: view<str>) -> i32
               continue}
             if id=="gen_seedvr2_enabled"{
               seedvr2_enabled=desk.boolean(event,"value")
-              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",
-                seedvr2_enabled)
+              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",true)
               let _=desk.set_text(session,"gen_seedvr2_note",if seedvr2_enabled{
                 "Generator unloads first. The pre-upscale MP4 is retained beside the final result."}
                 else{"Optional video restoration is disabled."})
@@ -4980,8 +5170,9 @@ pub fn main(args: view<str>) -> i32
               relayvsr_active=method==2 or method==3
               h3up_active=method==4
               relayvsr_variant=if method==3{1}else{0}
-              let _=h3up_controls(session,h3up_active,relayvsr_active,h3up_kind)
-              seedvr2_variant=if relayvsr_active or h3up_active{0}else{method}
+              kandinsky_method=if method>=kandinsky_post.first_method(){method}else{0}
+              let _=h3up_controls(session,h3up_active,relayvsr_active or kandinsky_method!=0,h3up_kind)
+              seedvr2_variant=if relayvsr_active or h3up_active or kandinsky_method!=0{0}else{method}
               if seedvr2_variant==1{
                 match seedvr2_post.sources(1){
                   ok(_)=>{},
@@ -4996,8 +5187,7 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="gen_seedvr2_size"{
               seedvr2_size=cast.sat(desk.number(event,"value"))
-              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",
-                seedvr2_size==2)
+              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",true)
               continue
             }
             if id=="gen_h3up_kind" or id=="gen_h3up_scale" or id=="gen_h3up_tier" or id=="gen_h3up_chain"{
@@ -5562,13 +5752,44 @@ pub fn main(args: view<str>) -> i32
               source_widgets(session,task_index)
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
+            }
+            if id == "gen_lora_choice" {
+              let chosen: u64 = cast.sat(desk.number(event, "value"))
+              var listed: array<string> = lora_library_entries(model_index)
+              if chosen == 0 or chosen > array.len(listed) {
+                generate_loras = []
+                selected_lora = 18446744073709551615
+                let _ = desk.set_text(session,"status","No LoRA")
+              } else {
+                let picked: string = string.copy(str.view(array.borrow(listed,chosen-1)))
+                var accepted: string = string.copy(str.view(picked))
+                var usable: bool = true
+                if not parameters.image_model(model_index) {
+                  match h3_lora.resolve_path(str.view(picked)) {
+                    ok(value) => { accepted = value },
+                    err(message) => { let _ = desk.set_text(session,"status",str.view(message))
+                      usable = false },
+                  }
+                }
+                if usable {
+                  // Generate admits one LoRA: picking another replaces it
+                  generate_loras = [parameters.LoraEntry {path:accepted,strength:1.0,enabled:true}]
+                  selected_lora = 0
+                  let _ = desk.set_text(session,"status",text.concat("LoRA added: ",str.view(path.basename(str.view(picked)))))
+                }
+              }
+              show_loras(session,generate_loras,selected_lora)
+              show_lora_choice(session,model_index,generate_loras)
+              continue
             }
             if id == "gen_model" {
               let previous_model = model_index
@@ -5587,10 +5808,12 @@ pub fn main(args: view<str>) -> i32
               }
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -5719,10 +5942,12 @@ pub fn main(args: view<str>) -> i32
               }
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -5943,6 +6168,12 @@ pub fn main(args: view<str>) -> i32
               }
               continue
             }
+            if charsheet_ui.event(qwen_edit_sheet,id,event){
+              let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),
+                not (qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image))))
+              if qwen_edit_sheet.enabled and array.len(generations)==0{let _=desk.set_bool(session,"qwen_edit_run","sensitive",true)}
+              continue
+            }
             if id=="qwen_edit_match_source"{
               qwen_edit_match_source=desk.boolean(event,"value")
               edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
@@ -5991,8 +6222,7 @@ pub fn main(args: view<str>) -> i32
                   parameters.sampler_schedule_name(cast.sat(desk.number(event,"value"))))}
                 if id=="gen_image_eta"{struct.set(moss_settings,desk.number(event,"value"),field=eta)}
                 if id=="gen_image_bongmath"{struct.set(moss_settings,desk.boolean(event,"value"),field=bongmath)}
-                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",
-                  parameters.moss_uses_stepper(str.view(struct.borrow(moss_settings,field=sampler))))
+                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
               }
               if model_index==parameters.fibo_dev_model_index(){
                 if id=="gen_image_sampler"{let _=ref.swap(struct.borrow(fibo_settings,field=sampler),
@@ -6001,8 +6231,7 @@ pub fn main(args: view<str>) -> i32
                   parameters.sampler_schedule_name(cast.sat(desk.number(event,"value"))))}
                 if id=="gen_image_eta"{struct.set(fibo_settings,desk.number(event,"value"),field=eta)}
                 if id=="gen_image_bongmath"{struct.set(fibo_settings,desk.boolean(event,"value"),field=bongmath)}
-                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",
-                  parameters.fibo_uses_stepper(str.view(struct.borrow(fibo_settings,field=sampler))))
+                let _=desk.set_bool(session,"gen_image_cs_box","sensitive",true)
               }
               continue
             }
@@ -6095,17 +6324,19 @@ pub fn main(args: view<str>) -> i32
                   // A number typed by the user is kept for the next generations; -1 means random.
                   if value != seed {
                     generate_random_seed = value < 0
-                    let _ = desk.set_bool(session,"gen_seed_random","active",generate_random_seed)
+                    let _ = show_seed_random(session,generate_random_seed)
                   }
                   seed = value
-                  seed_valid = true },
+                  seed_valid = true
+                  let _ = desk.set_text(session,if raw_id=="gen_seed_side"{"gen_seed"}else{"gen_seed_side"},str.view(entered)) },
                 none => { seed_valid = str.view(entered) == "Random"
                   if not seed_valid and str.len(str.view(entered)) != 0 {
                     let _ = desk.set_text(session, "status", "Seed must be an integer (-1 for random)")
                   } },
               }
             }
-            if id=="gen_seed_random"{generate_random_seed=desk.boolean(event,"value")}
+            if id=="gen_seed_random"{generate_random_seed=desk.boolean(event,"value")
+              let _ = desk.set_bool(session,if raw_id=="gen_seed_side_random"{"gen_seed_random"}else{"gen_seed_side_random"},"active",generate_random_seed)}
 
             continue
           }
@@ -6147,7 +6378,7 @@ pub fn main(args: view<str>) -> i32
             if id=="gen_seed_randomize"{
               seed=random_seed()
               seed_valid=true
-              let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+              let _=show_seed_text(session,str.view(string.from_int(seed)))
               continue
             }
             if id=="gen_seedvr2_seed_randomize"{
@@ -6225,6 +6456,136 @@ pub fn main(args: view<str>) -> i32
             if id=="qwen_edit_run"{
               if array.len(generations)!=0{
                 let _=desk.set_text(session,"qwen_edit_status","Another generation is already running")
+                continue
+              }
+              // Character sheet: MiniMax H3-Image with the sheet's own prompt and size, then its final size and sharpen.
+              if qwen_edit_sheet.enabled{
+                if qwen_edit_fibo or qwen_edit_ph3image{
+                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image or Qwen-Image-2.1: choose one under Edit model")
+                  continue
+                }
+                if not qwen_edit_h3image{
+                  if qwen_swap>0{
+                    let _=desk.set_text(session,"qwen_edit_status","Turn the face / head / body swap off for a character sheet")
+                    continue
+                  }
+                  if array.len(qwen_edit_references)>9{
+                    let _=desk.set_text(session,"qwen_edit_status","A character sheet takes up to 9 pictures: remove some")
+                    continue
+                  }
+                  if qwen_edit_random_seed{
+                    qwen_edit_seed=cast.wrap(random_seed())
+                    let qsheet_seed:i64=cast.sat(qwen_edit_seed)
+                    let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(qsheet_seed)))
+                  }
+                  let qsheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,true)
+                  var qsheet_more:array<string>=[]
+                  var qsheet_index:u64=1
+                  loop{if qsheet_index>=array.len(qwen_edit_references){break}
+                    array.push(qsheet_more,string.copy(str.view(array.borrow(qwen_edit_references,qsheet_index))))
+                    qsheet_index=qsheet_index+1}
+                  let qsheet_source=if array.len(qwen_edit_references)>0{string.copy(str.view(array.borrow(qwen_edit_references,0)))}
+                    else{string.new()}
+                  // The sheet's own prompt is used as written (no prompt rewrite), at the sheet's size.
+                  var qsheet_request=parameters.QwenImageRequest{
+                    prompt:string.copy(str.view(qsheet_plan.prompt)),output:string.new(),
+                    source:qsheet_source,references:qsheet_more,
+                    width:qsheet_plan.width,height:qsheet_plan.height,
+                    steps:if qwen_turbo{qwen_image_contract.turbo_steps()}else{qwen_image_steps},seed:qwen_edit_seed,
+                    scheduler:qwen_effective_scheduler(qwen_turbo,qwen_image_scheduler),
+                    sampler:qwen_effective_sampler(qwen_turbo,qwen_image_sampler),
+                    schedule:qwen_image_schedule,eta:qwen_image_eta,bongmath:qwen_image_bongmath,
+                    enhance:false,loras:[]}
+                  let qsheet_folder=path.join(output_directory,"qwen-image-2.1/charsheet")
+                  let qsheet_stem=text.concat("qwen-charsheet-",string.from_int(time.monotonic_ns()))
+                  let qsheet_output=match library.unused_output(str.view(qsheet_folder),str.view(qsheet_stem),".png"){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  let _=ref.swap(struct.borrow(qsheet_request,field=output),qsheet_output)
+                  match parameters.validate_qwen_image(qsheet_request){
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},ok(_)=>{},
+                  }
+                  running_parameters=match parameters.encode_qwen_image(qsheet_request){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  var qsheet_receiver=match channel.open(128,1024){
+                    ok(value)=>value,
+                    err(problem)=>{var held=problem
+                      let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                      continue},
+                  }
+                  generation_started=time.monotonic_ns()
+                  qwen_edit_active=true
+                  var qsheet_work=charsheet_job.QwenSheetJob{render:generation.QwenImageJob{request:qsheet_request,
+                    progress:generation_ticket(qsheet_receiver,str.view(generation_session_tag)),final_width:0,final_height:0},
+                    final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
+                  array.push(progress_receivers,qsheet_receiver)
+                  array.push(generations,task.spawn(qsheet_work,fn=charsheet_job.run_qwen))
+                  let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Qwen-Image-2.1 character sheet · ",
+                    str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),true)))))
+                  let _=desk.set_text(session,"gen_run_state","Generating")
+                  continue
+                }
+                if array.len(qwen_edit_references)>9{
+                  let _=desk.set_text(session,"qwen_edit_status","A character sheet takes up to 9 pictures: remove some")
+                  continue
+                }
+                let sheet_absent=h3image.missing(str.view(qwen_edit_expander))
+                if str.len(str.view(sheet_absent))>0{
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(sheet_absent))
+                  continue
+                }
+                if qwen_edit_random_seed{
+                  qwen_edit_seed=cast.wrap(random_seed())
+                  let sheet_seed:i64=cast.sat(qwen_edit_seed)
+                  let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(sheet_seed)))
+                }
+                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,false)
+                var sheet_request=parameters.h3image_defaults()
+                let _=ref.swap(struct.borrow(sheet_request,field=prompt),string.copy(str.view(sheet_plan.prompt)))
+                let _=ref.swap(struct.borrow(sheet_request,field=images),copy_paths(qwen_edit_references))
+                let _=ref.swap(struct.borrow(sheet_request,field=loras),parameters.clone_loras(qwen_edit_lora))
+                let _=ref.swap(struct.borrow(sheet_request,field=expander),string.copy(str.view(qwen_edit_expander)))
+                parameters.h3image_copy_recipe(qwen_edit_recipe,sheet_request)
+                struct.set(sheet_request,sheet_plan.width,field=width)
+                struct.set(sheet_request,sheet_plan.height,field=height)
+                struct.set(sheet_request,qwen_edit_seed,field=seed)
+                let sheet_folder=path.join(output_directory,"h3image/charsheet")
+                let sheet_stem=text.concat("h3image-charsheet-",string.from_int(time.monotonic_ns()))
+                let sheet_output=match library.unused_output(str.view(sheet_folder),str.view(sheet_stem),".png"){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                let _=ref.swap(struct.borrow(sheet_request,field=output),sheet_output)
+                running_parameters=match parameters.encode_h3image(sheet_request){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                var sheet_receiver=match channel.open(128,1024){
+                  ok(value)=>value,
+                  err(problem)=>{var held=problem
+                    let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                    continue},
+                }
+                generation_started=time.monotonic_ns()
+                qwen_edit_active=true
+                var sheet_work=charsheet_job.CharSheetJob{render:h3image.H3ImageJob{request:sheet_request,
+                  progress:generation_ticket(sheet_receiver,str.view(generation_session_tag))},
+                  final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
+                array.push(progress_receivers,sheet_receiver)
+                array.push(generations,task.spawn(sheet_work,fn=charsheet_job.run))
+                let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the character sheet · ",
+                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),false)))))
+                let _=desk.set_text(session,"gen_run_state","Generating")
                 continue
               }
               if array.len(qwen_edit_references)==0{
@@ -6513,6 +6874,8 @@ pub fn main(args: view<str>) -> i32
                   ok(token) => {
                     if tasks.request(token) {
                       generation_stopping = true
+                      batch_total = 0
+                      batch_next = false
                       let _ = desk.set_bool(session, "generation_stop", "sensitive", false)
                       let _ = desk.set_text(session, "gen_run_state", "Stopping…")
                       let _ = desk.set_text(session, "gen_batch_status", "Stopping…")
@@ -7610,21 +7973,21 @@ pub fn main(args: view<str>) -> i32
                id == "prompt_shorten" or id == "prompt_cinematic" or
                id == "prompt_shot_list" {
               if array.len(prompt_jobs) != 0 {
-                let _ = desk.set_text(session,"status","A Qwen request is already running")
+                prompt_say(session,"A Qwen request is already running · wait for it or press Cancel")
                 continue
               }
               if array.len(generations) != 0 {
-                let _ = desk.set_text(session,"status","Wait for H3/Krea generation before loading Qwen")
+                prompt_say(session,"Not started: a generation is running on the GPU · Qwen starts after it finishes")
                 continue
               }
               if str.len(str.view(prompt_instruction)) == 0 {
-                let _ = desk.set_text(session,"status","Write a Prompt Lab instruction first")
+                prompt_say(session,"Not started: write an instruction first")
                 continue
               }
               let selected_model = prompt_lab.model(prompt_model_index)
               var availability = prompt_lab.discover(selected_model)
               if not availability.available {
-                let _ = desk.set_text(session,"status",struct.borrow(availability,field=reason))
+                prompt_say(session,str.view(text.concat("Not started: ",struct.borrow(availability,field=reason))))
                 continue
               }
               let _ = ref.swap(struct.borrow(prompt_state,field=model),selected_model)
@@ -7637,7 +8000,7 @@ pub fn main(args: view<str>) -> i32
                     str.view(prompt_instruction)){
                   ok(value)=>{effective_instruction=value},
                   err(message)=>{
-                    let _=desk.set_text(session,"status",message)
+                    prompt_say(session,str.view(text.concat("Not started: ",str.view(message))))
                     continue
                   },
                 }
@@ -7647,7 +8010,7 @@ pub fn main(args: view<str>) -> i32
               match prompt_lab.prepare_request(request) {
                 ok(_) => {},
                 err(message) => {
-                  let _ = desk.set_text(session,"status",str.view(message))
+                  prompt_say(session,str.view(text.concat("Not started: ",str.view(message))))
                   continue
                 },
               }
@@ -7668,8 +8031,8 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_bool(session,"prompt_cancel","sensitive",true)
               let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _ = desk.set_text(session,"prompt_metrics","Checking VRAM and loading one AIR model")
-              let _ = desk.set_text(session,"status",text.concat("Starting ",
-                str.view(prompt_types.model_name(selected_model))))
+              prompt_say(session,str.view(text.concat("Running ",text.concat(
+                str.view(prompt_types.model_name(selected_model))," · loading the model, then writing"))))
               continue
             }
             if id == "gen_pp_add" {
@@ -7730,6 +8093,7 @@ pub fn main(args: view<str>) -> i32
               generate_loras = kept
               selected_lora = 18446744073709551615
               show_loras(session,generate_loras,selected_lora)
+              show_lora_choice(session,model_index,generate_loras)
               continue
             }
             if id == "gen_clear_references" {
@@ -7786,11 +8150,11 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_number(session,"gen_relayvsr_size","selected",0.0)
               let _=desk.set_bool(session,"gen_seedvr2_fast","active",false)
               let _=desk.set_bool(session,"gen_seedvr2_enabled","active",false)
-              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",false)
+              let _=desk.set_bool(session,"gen_seedvr2_fields","sensitive",true)
               let _=desk.set_bool(session,"gen_seedvr2_after","active",true)
               let _=desk.set_number(session,"gen_seedvr2_method","selected",0.0)
               let _=desk.set_number(session,"gen_seedvr2_size","selected",0.0)
-              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",false)
+              let _=desk.set_bool(session,"gen_seedvr2_custom","sensitive",true)
               let _=desk.set_number(session,"gen_seedvr2_width","value",1664.0)
               let _=desk.set_number(session,"gen_seedvr2_height","value",960.0)
               let _=desk.set_bool(session,"gen_seedvr2_audio","active",true)
@@ -7828,16 +8192,18 @@ pub fn main(args: view<str>) -> i32
                 "Add a source video and character picture(s), then Build Prompt.")
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
               if generate_random_seed {
                 seed=random_seed()
-                let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+                let _=show_seed_text(session,str.view(string.from_int(seed)))
               }
               var defaults=h3.request("A cinematic wide shot with natural motion, detailed atmosphere, and synchronized environmental audio.",
                 h3.model_base(),h3.task_t2va(),default_h3_profile(h3_presets),
@@ -7876,7 +8242,7 @@ pub fn main(args: view<str>) -> i32
               // Reuse keeps the seed stored with the selected result.
               generate_random_seed = false
               qwen_edit_random_seed = false
-              let _ = desk.set_bool(session,"gen_seed_random","active",false)
+              let _ = show_seed_random(session,false)
               let _ = desk.set_bool(session,"qwen_edit_seed_random","active",false)
               continue
             }
@@ -7923,6 +8289,7 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_bool(session,"result_placeholder","visible",true)
               let _=desk.set_bool(session,"result_empty_title","visible",true)
               let _=desk.set_bool(session,"gen_copy_downloads","sensitive",false)
+              let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
               let _=desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
               let _=desk.set_bool(session,"gen_use_image_reference","sensitive",false)
               let _=desk.set_bool(session,"gen_use_swap_character","sensitive",false)
@@ -7954,6 +8321,54 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_text(session, "status", "Copying to Downloads…")
               if id == "qwen_edit_download" { let _ = desk.set_text(session, "qwen_edit_status", "Copying to Downloads…") }
               array.push(copies, task.spawn(file, fn=copy_result))
+              continue
+            }
+            if id == "gen_upscale_result" {
+              if str.len(selected_result) == 0 { continue }
+              if array.len(generations) != 0 {
+                let _ = desk.set_text(session, "status", "Upscale waits until the running generation has finished")
+                continue
+              }
+              let picture: bool = match media.inspect(str.view(selected_result), 68719476736) {
+                ok(info) => info.kind == media.Kind.Image,
+                err(_) => false,
+              }
+              let scale: u64 = if kandinsky_method == 6 or kandinsky_method == 8 {4} else {2}
+              var receiver = match channel.open(128,1024) {
+                ok(value) => value,
+                err(problem) => { var held = problem
+                  let _ = desk.set_text(session, "status", channel.message(held))
+                  continue },
+              }
+              let upscaled = kandinsky_post.output_for(str.view(selected_result), scale)
+              let ticket = generation_ticket(receiver, str.view(generation_session_tag))
+              array.push(progress_receivers, receiver)
+              if picture {
+                var picture_work = generation.KandinskyPictureJob{source:string.copy(str.view(selected_result)),
+                  output:upscaled,scale:scale,progress:ticket}
+                array.push(generations, task.spawn(picture_work, fn=generation.run_kandinsky_picture))
+              } else {
+                if not seedvr2_seed_valid {
+                  seedvr2_seed = cast.wrap(random_seed())
+                  seedvr2_seed_valid = true
+                  let _ = desk.set_text(session,"gen_seedvr2_seed",str.view(string.from_int(seedvr2_seed)))
+                }
+                var video_work = generation.KandinskyVideoJob{source:string.copy(str.view(selected_result)),
+                  output:upscaled,scale:scale,seed:seedvr2_seed,progress:ticket}
+                array.push(generations, task.spawn(video_work, fn=generation.run_kandinsky_video))
+              }
+              // The upscaled result keeps the original's parameters.
+              running_parameters = string.copy(str.view(saved_parameters))
+              kandinsky_picture_job = true
+              batch_total = 0
+              generation_started = time.monotonic_ns()
+              let _ = desk.set_bool(session, "generate_action", "sensitive", false)
+              let _ = desk.set_text(session, "gen_run_state", "Upscaling")
+              generation_status(session, if picture {
+                if scale == 4 {"Kandinsky ImageSR 4x: upscaling the picture"} else {"Kandinsky ImageSR 2x: upscaling the picture"}
+              } else {
+                if scale == 4 {"Kandinsky VSR 4x: upscaling the video"} else {"Kandinsky VSR 2x: upscaling the video"}
+              })
               continue
             }
             if id == "gen_copy_downloads" {
@@ -8037,6 +8452,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -8096,6 +8512,7 @@ pub fn main(args: view<str>) -> i32
                     generate_loras = []
                     selected_lora = 18446744073709551615
                     show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
                     lora_editor(session,generate_loras,selected_lora)
                     lora_family_now = string.copy(lora_family(model_index))
                   }
@@ -8212,10 +8629,12 @@ pub fn main(args: view<str>) -> i32
               source_widgets(session,task_index)
               model_widgets(session,model_index,character_sheet_mode,generation_mode)
               show_lora_library(session,model_index)
+              show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
                 generate_loras = []
                 selected_lora = 18446744073709551615
                 show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
@@ -8321,7 +8740,7 @@ pub fn main(args: view<str>) -> i32
               seconds=shot.duration
               seed=shot.seed
               generate_random_seed=false
-              let _=desk.set_bool(session,"gen_seed_random","active",false)
+              let _=show_seed_random(session,false)
               seed_valid=true
               resolution_index=h3.resolution_custom()
               show_movie_runtime_policy(session,profile_index,conditioner_projection_index,
@@ -8590,15 +9009,23 @@ pub fn main(args: view<str>) -> i32
             if id == "generate_action" or id == "queue_take" or id == "edit_run" or
                id=="edit_outpaint_preview_window" or
                id == "gen_save_parameters" {
+              if id == "generate_action" and not batch_synthetic and array.len(generations) == 0 {
+                batch_total = batch_count
+                batch_done = 0
+              }
+              if id != "generate_action" and array.len(generations) == 0 { batch_total = 0 }
+              // Batch runs after the first get a new seed, so a batch never repeats one picture.
+              let batch_followup: bool = batch_synthetic and id == "generate_action"
+              batch_synthetic = false
               // Each press starts the timer from zero, also when the run is refused, so the
               // previous generation's time never stays on screen as if it were this one.
               if id!="gen_save_parameters" and array.len(generations)==0 {
                 let _=desk.set_text(session,"gen_progress_elapsed","Elapsed: 0 s")
               }
-              if id!="gen_save_parameters" and generate_random_seed {
+              if id!="gen_save_parameters" and (generate_random_seed or batch_followup) {
                 seed=random_seed()
                 seed_valid=true
-                let _=desk.set_text(session,"gen_seed",str.view(string.from_int(seed)))
+                let _=show_seed_text(session,str.view(string.from_int(seed)))
               }
               if (id == "generate_action" or id == "queue_take" or id == "edit_run" or
                   id=="edit_outpaint_preview_window") and
@@ -8625,9 +9052,15 @@ pub fn main(args: view<str>) -> i32
               let masked: bool = character_swap.is_masked(generation_mode)
               let sheet: bool = character_sheet.valid(character_sheet_mode)
               if seedvr2_enabled and seedvr2_run_after and
-                  parameters.image_model(model_index){
+                  parameters.image_model(model_index) and not kandinsky_post.image_method(kandinsky_method){
                 generation_status(session,
-                  "Restore / Upscale requires a generated video; the selected model outputs PNG")
+                  "For pictures, choose Kandinsky ImageSR 2x or 4x in Restore / Upscale")
+                continue
+              }
+              if seedvr2_enabled and seedvr2_run_after and
+                  not parameters.image_model(model_index) and kandinsky_post.image_method(kandinsky_method){
+                generation_status(session,
+                  "Kandinsky ImageSR is for pictures; for video choose another Restore / Upscale method")
                 continue
               }
               if seedvr2_enabled and seedvr2_run_after and sheet{
@@ -9432,6 +9865,13 @@ pub fn main(args: view<str>) -> i32
                       ok(_)=>{},err(message)=>{generation_status(session,str.view(message))
                         continue},
                     }
+                  } else if seedvr2_enabled and seedvr2_run_after and kandinsky_post.video_method(kandinsky_method) {
+                    match generation.enable_kvsr(job,kandinsky_post.scale_of(kandinsky_method),seedvr2_seed){
+                      ok(_)=>{},err(message)=>{generation_status(session,str.view(message))
+                        continue},
+                    }
+                  } else if seedvr2_enabled and seedvr2_run_after and kandinsky_post.image_method(kandinsky_method) {
+                    // Kandinsky ImageSR is for pictures; a video is kept as generated.
                   } else if seedvr2_enabled and seedvr2_run_after and relayvsr_active {
                     let relay_settings=relayvsr_post.settings(relayvsr_variant,
                       relayvsr_size,seedvr2_audio,seedvr2_seed)
