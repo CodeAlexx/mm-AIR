@@ -1620,6 +1620,29 @@ pub fn run_kandinsky_picture(job:KandinskyPictureJob own)->Outcome
   finished
 }
 
+// A finished video through Kandinsky VSR (the Upscale button on a result).
+pub type KandinskyVideoJob=struct {source:string,output:string,scale:u64,seed:u64,progress:channel.Ticket}
+
+pub fn run_kandinsky_video(job:KandinskyVideoJob own)->Outcome
+    effects {alloc,env,fs.meta,fs.read,fs.write,net,process,time} {
+  var owned=job
+  var ticket=ref.swap(struct.borrow(owned,field=progress),no_progress())
+  var sender:option<channel.Sender>=match channel.connect(ticket,time.monotonic_ns()+30000000000){
+    ok(value)=>option.some(value),err(_)=>option.none(),}
+  let source=string.copy(struct.borrow(owned,field=source))
+  let output=string.copy(struct.borrow(owned,field=output))
+  report(sender,if owned.scale==4{"Kandinsky VSR 4x: upscaling the video"}else{"Kandinsky VSR 2x: upscaling the video"})
+  let started=time.monotonic_ns()
+  var finished=match kandinsky_post.run_video(str.view(source),str.view(output),owned.scale,owned.seed,
+      str.view(system.temp_directory())){
+    ok(_)=>outcome_metrics(true,str.view(output),"Kandinsky VSR upscale completed; the original video is kept",
+      (time.monotonic_ns()-started)/1000000,0),
+    err(message)=>outcome(false,str.view(source),text.concat("Kandinsky VSR failed: ",str.view(message))),
+  }
+  finish_progress(sender,finished)
+  finished
+}
+
 // H3 latent upscale of the finished clip. The video VAE sources are the generation's own deployment; the generation
 // context is already closed here, so this opens its own GPU context (inside h3_upscale_post).
 fn apply_h3up(job:ref<Job>,generated:Outcome own,

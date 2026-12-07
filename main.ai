@@ -1396,6 +1396,7 @@ fn clear_result_view(session:ref<desk.Session>,safe:ref<safe_mode.State>) -> uni
   let _ = desk.set_bool(session,"result_placeholder","visible",true)
   let _ = desk.set_bool(session,"result_empty_title","visible",true)
   let _ = desk.set_bool(session,"gen_copy_downloads","sensitive",false)
+  let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
   let _ = desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_image_reference","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_swap_character","sensitive",false)
@@ -1425,6 +1426,7 @@ fn show_result(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
   } else { let _ = safe_mode.play(session,safe,"result_video", filename) }
   let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", true)
   let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", true)
+  let _ = desk.set_bool(session,"gen_upscale_result","sensitive",true)
   let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", is_image)
   let _ = desk.set_bool(session, "gen_use_swap_character", "sensitive", is_image)
   let _ = desk.set_bool(session,"gen_delete_result","sensitive",true)
@@ -1455,6 +1457,7 @@ fn show_source(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
       show_result_details(session,"")
       let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", false)
       let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", false)
+      let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
       let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", false)
       let _ = desk.set_bool(session, "gen_use_swap_character", "sensitive", false)
       let _ = desk.set_bool(session, "gen_side_by_side", "visible", false)
@@ -8073,6 +8076,7 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_bool(session,"result_placeholder","visible",true)
               let _=desk.set_bool(session,"result_empty_title","visible",true)
               let _=desk.set_bool(session,"gen_copy_downloads","sensitive",false)
+              let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
               let _=desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
               let _=desk.set_bool(session,"gen_use_image_reference","sensitive",false)
               let _=desk.set_bool(session,"gen_use_swap_character","sensitive",false)
@@ -8104,6 +8108,54 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_text(session, "status", "Copying to Downloads…")
               if id == "qwen_edit_download" { let _ = desk.set_text(session, "qwen_edit_status", "Copying to Downloads…") }
               array.push(copies, task.spawn(file, fn=copy_result))
+              continue
+            }
+            if id == "gen_upscale_result" {
+              if str.len(selected_result) == 0 { continue }
+              if array.len(generations) != 0 {
+                let _ = desk.set_text(session, "status", "Upscale waits until the running generation has finished")
+                continue
+              }
+              let picture: bool = match media.inspect(str.view(selected_result), 68719476736) {
+                ok(info) => info.kind == media.Kind.Image,
+                err(_) => false,
+              }
+              let scale: u64 = if kandinsky_method == 6 or kandinsky_method == 8 {4} else {2}
+              var receiver = match channel.open(128,1024) {
+                ok(value) => value,
+                err(problem) => { var held = problem
+                  let _ = desk.set_text(session, "status", channel.message(held))
+                  continue },
+              }
+              let upscaled = kandinsky_post.output_for(str.view(selected_result), scale)
+              let ticket = generation_ticket(receiver, str.view(generation_session_tag))
+              array.push(progress_receivers, receiver)
+              if picture {
+                var picture_work = generation.KandinskyPictureJob{source:string.copy(str.view(selected_result)),
+                  output:upscaled,scale:scale,progress:ticket}
+                array.push(generations, task.spawn(picture_work, fn=generation.run_kandinsky_picture))
+              } else {
+                if not seedvr2_seed_valid {
+                  seedvr2_seed = cast.wrap(random_seed())
+                  seedvr2_seed_valid = true
+                  let _ = desk.set_text(session,"gen_seedvr2_seed",str.view(string.from_int(seedvr2_seed)))
+                }
+                var video_work = generation.KandinskyVideoJob{source:string.copy(str.view(selected_result)),
+                  output:upscaled,scale:scale,seed:seedvr2_seed,progress:ticket}
+                array.push(generations, task.spawn(video_work, fn=generation.run_kandinsky_video))
+              }
+              // The upscaled result keeps the original's parameters.
+              running_parameters = string.copy(str.view(saved_parameters))
+              kandinsky_picture_job = true
+              batch_total = 0
+              generation_started = time.monotonic_ns()
+              let _ = desk.set_bool(session, "generate_action", "sensitive", false)
+              let _ = desk.set_text(session, "gen_run_state", "Upscaling")
+              generation_status(session, if picture {
+                if scale == 4 {"Kandinsky ImageSR 4x: upscaling the picture"} else {"Kandinsky ImageSR 2x: upscaling the picture"}
+              } else {
+                if scale == 4 {"Kandinsky VSR 4x: upscaling the video"} else {"Kandinsky VSR 2x: upscaling the video"}
+              })
               continue
             }
             if id == "gen_copy_downloads" {
