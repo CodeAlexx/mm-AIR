@@ -8801,13 +8801,15 @@ pub fn main(args: view<str>) -> i32
                 batch_done = 0
               }
               if id != "generate_action" and array.len(generations) == 0 { batch_total = 0 }
+              // Batch runs after the first get a new seed, so a batch never repeats one picture.
+              let batch_followup: bool = batch_synthetic and id == "generate_action"
               batch_synthetic = false
               // Each press starts the timer from zero, also when the run is refused, so the
               // previous generation's time never stays on screen as if it were this one.
               if id!="gen_save_parameters" and array.len(generations)==0 {
                 let _=desk.set_text(session,"gen_progress_elapsed","Elapsed: 0 s")
               }
-              if id!="gen_save_parameters" and generate_random_seed {
+              if id!="gen_save_parameters" and (generate_random_seed or batch_followup) {
                 seed=random_seed()
                 seed_valid=true
                 let _=show_seed_text(session,str.view(string.from_int(seed)))
