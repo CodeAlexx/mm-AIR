@@ -59,6 +59,8 @@ import "safe_mode.ai" as safe_mode
 import std.safe_media as safe_media
 import "prompt_lab.ai" as prompt_lab
 import "h3image.ai" as h3image
+import "charsheet_ui.ai" as charsheet_ui
+import "charsheet_job.ai" as charsheet_job
 import "ph3image.ai" as ph3image
 import "movie_project.ai" as movie
 import ".air/deps/prompt/types.ai" as prompt_types
@@ -2203,6 +2205,7 @@ pub fn main(args: view<str>) -> i32
   var qwen_edit_fibo_int8:bool=false
   // true: Image Edit runs MiniMax H3-Image (model list entry 3); fibo and this are never both true.
   var qwen_edit_h3image:bool=false
+  var qwen_edit_sheet:charsheet_ui.Settings=charsheet_ui.defaults()
   // true: Image Edit runs P-H3-Image (model list entry 4); never true together with the two above.
   var qwen_edit_ph3image:bool=false
   // P-H3-Image edit size: 0 keeps Picture 1's size, 1.. are parameters.ph3image_edit_size(n-1), the entry after the
@@ -6106,6 +6109,11 @@ pub fn main(args: view<str>) -> i32
               }
               continue
             }
+            if charsheet_ui.event(qwen_edit_sheet,id,event){
+              let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references))))
+              if qwen_edit_sheet.enabled and array.len(generations)==0{let _=desk.set_bool(session,"qwen_edit_run","sensitive",true)}
+              continue
+            }
             if id=="qwen_edit_match_source"{
               qwen_edit_match_source=desk.boolean(event,"value")
               edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
@@ -6388,6 +6396,68 @@ pub fn main(args: view<str>) -> i32
             if id=="qwen_edit_run"{
               if array.len(generations)!=0{
                 let _=desk.set_text(session,"qwen_edit_status","Another generation is already running")
+                continue
+              }
+              // Character sheet: MiniMax H3-Image with the sheet's own prompt and size, then its final size and sharpen.
+              if qwen_edit_sheet.enabled{
+                if not qwen_edit_h3image{
+                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image: choose it under Edit model")
+                  continue
+                }
+                if array.len(qwen_edit_references)>9{
+                  let _=desk.set_text(session,"qwen_edit_status","A character sheet takes up to 9 pictures: remove some")
+                  continue
+                }
+                let sheet_absent=h3image.missing(str.view(qwen_edit_expander))
+                if str.len(str.view(sheet_absent))>0{
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(sheet_absent))
+                  continue
+                }
+                if qwen_edit_random_seed{
+                  qwen_edit_seed=cast.wrap(random_seed())
+                  let sheet_seed:i64=cast.sat(qwen_edit_seed)
+                  let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(sheet_seed)))
+                }
+                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed)
+                var sheet_request=parameters.h3image_defaults()
+                let _=ref.swap(struct.borrow(sheet_request,field=prompt),string.copy(str.view(sheet_plan.prompt)))
+                let _=ref.swap(struct.borrow(sheet_request,field=images),copy_paths(qwen_edit_references))
+                let _=ref.swap(struct.borrow(sheet_request,field=loras),parameters.clone_loras(qwen_edit_lora))
+                let _=ref.swap(struct.borrow(sheet_request,field=expander),string.copy(str.view(qwen_edit_expander)))
+                parameters.h3image_copy_recipe(qwen_edit_recipe,sheet_request)
+                struct.set(sheet_request,sheet_plan.width,field=width)
+                struct.set(sheet_request,sheet_plan.height,field=height)
+                struct.set(sheet_request,qwen_edit_seed,field=seed)
+                let sheet_folder=path.join(output_directory,"h3image/charsheet")
+                let sheet_stem=text.concat("h3image-charsheet-",string.from_int(time.monotonic_ns()))
+                let sheet_output=match library.unused_output(str.view(sheet_folder),str.view(sheet_stem),".png"){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                let _=ref.swap(struct.borrow(sheet_request,field=output),sheet_output)
+                running_parameters=match parameters.encode_h3image(sheet_request){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                var sheet_receiver=match channel.open(128,1024){
+                  ok(value)=>value,
+                  err(problem)=>{var held=problem
+                    let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                    continue},
+                }
+                generation_started=time.monotonic_ns()
+                qwen_edit_active=true
+                var sheet_work=charsheet_job.CharSheetJob{render:h3image.H3ImageJob{request:sheet_request,
+                  progress:generation_ticket(sheet_receiver,str.view(generation_session_tag))},
+                  final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
+                array.push(progress_receivers,sheet_receiver)
+                array.push(generations,task.spawn(sheet_work,fn=charsheet_job.run))
+                let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the character sheet · ",
+                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references))))))
+                let _=desk.set_text(session,"gen_run_state","Generating")
                 continue
               }
               if array.len(qwen_edit_references)==0{
