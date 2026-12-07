@@ -6110,7 +6110,8 @@ pub fn main(args: view<str>) -> i32
               continue
             }
             if charsheet_ui.event(qwen_edit_sheet,id,event){
-              let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references))))
+              let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),
+                not (qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image))))
               if qwen_edit_sheet.enabled and array.len(generations)==0{let _=desk.set_bool(session,"qwen_edit_run","sensitive",true)}
               continue
             }
@@ -6400,8 +6401,76 @@ pub fn main(args: view<str>) -> i32
               }
               // Character sheet: MiniMax H3-Image with the sheet's own prompt and size, then its final size and sharpen.
               if qwen_edit_sheet.enabled{
+                if qwen_edit_fibo or qwen_edit_ph3image{
+                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image or Qwen-Image-2.1: choose one under Edit model")
+                  continue
+                }
                 if not qwen_edit_h3image{
-                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image: choose it under Edit model")
+                  if qwen_swap>0{
+                    let _=desk.set_text(session,"qwen_edit_status","Turn the face / head / body swap off for a character sheet")
+                    continue
+                  }
+                  if array.len(qwen_edit_references)>9{
+                    let _=desk.set_text(session,"qwen_edit_status","A character sheet takes up to 9 pictures: remove some")
+                    continue
+                  }
+                  if qwen_edit_random_seed{
+                    qwen_edit_seed=cast.wrap(random_seed())
+                    let qsheet_seed:i64=cast.sat(qwen_edit_seed)
+                    let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(qsheet_seed)))
+                  }
+                  let qsheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,true)
+                  var qsheet_more:array<string>=[]
+                  var qsheet_index:u64=1
+                  loop{if qsheet_index>=array.len(qwen_edit_references){break}
+                    array.push(qsheet_more,string.copy(str.view(array.borrow(qwen_edit_references,qsheet_index))))
+                    qsheet_index=qsheet_index+1}
+                  let qsheet_source=if array.len(qwen_edit_references)>0{string.copy(str.view(array.borrow(qwen_edit_references,0)))}
+                    else{string.new()}
+                  // The sheet's own prompt is used as written (no prompt rewrite), at the sheet's size.
+                  var qsheet_request=parameters.QwenImageRequest{
+                    prompt:string.copy(str.view(qsheet_plan.prompt)),output:string.new(),
+                    source:qsheet_source,references:qsheet_more,
+                    width:qsheet_plan.width,height:qsheet_plan.height,
+                    steps:if qwen_turbo{qwen_image_contract.turbo_steps()}else{qwen_image_steps},seed:qwen_edit_seed,
+                    scheduler:qwen_effective_scheduler(qwen_turbo,qwen_image_scheduler),
+                    sampler:qwen_effective_sampler(qwen_turbo,qwen_image_sampler),
+                    schedule:qwen_image_schedule,eta:qwen_image_eta,bongmath:qwen_image_bongmath,
+                    enhance:false,loras:[]}
+                  let qsheet_folder=path.join(output_directory,"qwen-image-2.1/charsheet")
+                  let qsheet_stem=text.concat("qwen-charsheet-",string.from_int(time.monotonic_ns()))
+                  let qsheet_output=match library.unused_output(str.view(qsheet_folder),str.view(qsheet_stem),".png"){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  let _=ref.swap(struct.borrow(qsheet_request,field=output),qsheet_output)
+                  match parameters.validate_qwen_image(qsheet_request){
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},ok(_)=>{},
+                  }
+                  running_parameters=match parameters.encode_qwen_image(qsheet_request){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  var qsheet_receiver=match channel.open(128,1024){
+                    ok(value)=>value,
+                    err(problem)=>{var held=problem
+                      let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                      continue},
+                  }
+                  generation_started=time.monotonic_ns()
+                  qwen_edit_active=true
+                  var qsheet_work=charsheet_job.QwenSheetJob{render:generation.QwenImageJob{request:qsheet_request,
+                    progress:generation_ticket(qsheet_receiver,str.view(generation_session_tag)),final_width:0,final_height:0},
+                    final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
+                  array.push(progress_receivers,qsheet_receiver)
+                  array.push(generations,task.spawn(qsheet_work,fn=charsheet_job.run_qwen))
+                  let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Qwen-Image-2.1 character sheet · ",
+                    str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),true)))))
+                  let _=desk.set_text(session,"gen_run_state","Generating")
                   continue
                 }
                 if array.len(qwen_edit_references)>9{
@@ -6418,7 +6487,7 @@ pub fn main(args: view<str>) -> i32
                   let sheet_seed:i64=cast.sat(qwen_edit_seed)
                   let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(sheet_seed)))
                 }
-                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed)
+                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,false)
                 var sheet_request=parameters.h3image_defaults()
                 let _=ref.swap(struct.borrow(sheet_request,field=prompt),string.copy(str.view(sheet_plan.prompt)))
                 let _=ref.swap(struct.borrow(sheet_request,field=images),copy_paths(qwen_edit_references))
@@ -6456,7 +6525,7 @@ pub fn main(args: view<str>) -> i32
                 array.push(generations,task.spawn(sheet_work,fn=charsheet_job.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the character sheet · ",
-                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references))))))
+                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),false)))))
                 let _=desk.set_text(session,"gen_run_state","Generating")
                 continue
               }

@@ -485,3 +485,58 @@ fn byte_of(value:f64)->byte effects {} {
   let whole:u8=cast.sat(math.floor(clamped+0.5))
   cast.bits(whole)
 }
+
+// ---- Qwen-Image-2.1 wording
+// The same sheet for Qwen-Image-2.1 edit, worded the way its own edit prompts are: pictures are <image1>, <image2>,
+// ... when there are two or more and "the input image" when there is one, the instruction leads with the operation,
+// and the subject is named in words instead of the <Subject N> tags.
+
+fn noun(kind:u64)->str effects {} {
+  if kind==1 {"creature"} else if kind==2 {"animal"} else if kind==3 {"vehicle"} else {"person"}
+}
+
+pub fn qwen_wording(prompt:str,kind:u64,count:u64)->string effects {alloc} {
+  let k:u64=if kind>3 {3} else {kind}
+  let thing=noun(k)
+  var named=string.copy("The ")
+  string.append(named,thing)
+  string.append(named," in <Picture 1> is <Subject 1>.")
+  var opening=string.copy(if k==3 {"Make a design reference sheet of the "} else {"Make a character reference sheet of the "})
+  string.append(opening,thing)
+  string.append(opening," in <Picture 1>.")
+  var out=text.replace(prompt,str.view(named),str.view(opening))
+  out=text.replace(str.view(out),"<Subject 1> is partially preserved; the ","The ")
+  out=text.replace(str.view(out),", is <Subject 2>.",", stays the same in every view.")
+  out=text.replace(str.view(out),"is <Subject 2>: ","is ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact art style that is transferred to ","The same art style is used for ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact art style of ","This art style is used for ")
+  out=text.replace(str.view(out),"<Subject 2> supplies the exact look of ","This look is used for ")
+  if count<2 {
+    out=text.replace(str.view(out),"Any further pictures show this same <Subject 1> from other angles or in more detail. ","")
+  }
+  var same=string.copy("show this same ")
+  string.append(same,thing)
+  out=text.replace(str.view(out),"show this same <Subject 1>",str.view(same))
+  out=text.replace(str.view(out),"Any further pictures show","The other pictures show")
+  var the_thing=string.copy("the ")
+  string.append(the_thing,thing)
+  out=text.replace(str.view(out),"<Subject 1>",str.view(the_thing))
+  // one paragraph, as Qwen-Image-2.1's edit prompts are written
+  out=text.replace(str.view(out),"\n\n"," ")
+  out=text.replace(str.view(out),"\n"," ")
+  if count<2 {return text.replace(str.view(out),"<Picture 1>","the input image")}
+  var n:u64=1
+  loop{if n>9{break}
+    var tag=string.copy("<Picture ")
+    string.append(tag,str.view(string.from_int(n)))
+    string.append(tag,">")
+    var qwen_tag=string.copy("<image")
+    string.append(qwen_tag,str.view(string.from_int(n)))
+    string.append(qwen_tag,">")
+    out=text.replace(str.view(out),str.view(tag),str.view(qwen_tag))
+    n=n+1}
+  out
+}
+
+// Qwen-Image-2.1's largest sizes are about 4.2 MP (2048x2048).
+pub fn qwen_max_megapixels()->f64 effects {} { 4.19 }

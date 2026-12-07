@@ -99,16 +99,21 @@ pub fn input(settings:ref<Settings>,count:u64,seed:u64)->sheet.Input effects {al
 
 pub type Plan = struct {prompt:string,width:u64,height:u64}
 
-pub fn plan(settings:ref<Settings>,count:u64,seed:u64)->Plan effects {alloc} {
+// qwen: worded for Qwen-Image-2.1 and rendered at no more than its largest size.
+pub fn plan(settings:ref<Settings>,count:u64,seed:u64,qwen:bool)->Plan effects {alloc} {
   var wanted=input(settings,count,seed)
   let built=sheet.build(wanted)
-  let size=sheet.render_size(settings.aspect,settings.megapixels,built.aspect)
-  Plan {prompt:string.copy(str.view(built.prompt)),width:size.width,height:size.height}
+  let megapixels=if qwen and settings.megapixels>sheet.qwen_max_megapixels() {sheet.qwen_max_megapixels()}
+    else {settings.megapixels}
+  let size=sheet.render_size(settings.aspect,megapixels,built.aspect)
+  let prompt=if qwen {sheet.qwen_wording(str.view(built.prompt),settings.kind,count)}
+    else {string.copy(str.view(built.prompt))}
+  Plan {prompt:prompt,width:size.width,height:size.height}
 }
 
 // "Renders 4992x3328 (15.8 MP), saved at 2048x1365" for the size line under the controls.
-pub fn size_note(settings:ref<Settings>,count:u64)->string effects {alloc} {
-  let planned=plan(settings,count,0)
+pub fn size_note(settings:ref<Settings>,count:u64,qwen:bool)->string effects {alloc} {
+  let planned=plan(settings,count,0,qwen)
   let saved=sheet.final_size(settings.final_index,planned.width,planned.height)
   var out=string.copy("Renders ")
   string.append(out,str.view(string.from_int(planned.width)))
@@ -120,6 +125,7 @@ pub fn size_note(settings:ref<Settings>,count:u64)->string effects {alloc} {
   string.append(out,str.view(string.from_int(saved.width)))
   string.append(out,"x")
   string.append(out,str.view(string.from_int(saved.height)))
+  if qwen and settings.megapixels>sheet.qwen_max_megapixels() {string.append(out," · Qwen-Image-2.1 renders at most 4.2 MP")}
   if count==0 {string.append(out," · no pictures: designs a new subject")}
   out
 }
