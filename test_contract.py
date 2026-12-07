@@ -330,7 +330,36 @@ assert [item.text for item in tree.findall(".//object[@id='h3_resolution_list']/
     "1:1 · 768×768", "3:4 · 768×1024", "9:16 · 768×1344",
     "Donor · 832×480", "Custom"]
 assert [item.text for item in tree.findall(".//object[@id='seedvr2_method_list']/items/item")] == [
-    "SeedVR2 3B", "SeedVR2 7B", "RelayVSR 2x", "RelayVSR 4x", "H3 latent upscale"]
+    "SeedVR2 3B", "SeedVR2 7B", "RelayVSR 2x", "RelayVSR 4x", "H3 latent upscale",
+    "Kandinsky VSR 2x", "Kandinsky VSR 4x", "Kandinsky ImageSR 2x", "Kandinsky ImageSR 4x"]
+assert tree.findtext(".//object[@id='gen_seedvr2_method']/property[@name='model']") == "seedvr2_method_list"
+
+# The selected index controls the media family and scale of an automatic restore.
+kandinsky = ''.join((ROOT / "kandinsky_post.ai").read_text().split())
+for rule in (
+    "first_method()->u32 effects {} { 5 }",
+    "video_method(method:u32)->bool effects {} { method==5 or method==6 }",
+    "image_method(method:u32)->bool effects {} { method==7 or method==8 }",
+    "scale_of(method:u32)->u64 effects {} { if method==6 or method==8 {4} else {2} }",
+):
+    assert ''.join(rule.split()) in kandinsky, rule
+assert 'kandinsky_method=if method>=kandinsky_post.first_method(){method}else{0}' in main
+video_after = main.split('kandinsky_post.video_method(kandinsky_method) {', 1)[1].lstrip()
+assert video_after.startswith('match generation.enable_kvsr(job,kandinsky_post.scale_of(kandinsky_method),seedvr2_seed)')
+picture_after = main.split('if not finished_kandinsky and', 1)[1].split('kandinsky_picture_job=true', 1)[0]
+assert 'kandinsky_post.image_method(kandinsky_method)' in picture_after
+assert 'let scale=kandinsky_post.scale_of(kandinsky_method)' in picture_after
+assert 'task.spawn(picture_work,fn=generation.run_kandinsky_picture)' in picture_after
+
+# Upscale on a gallery result chooses the worker from the selected file's media type.
+upscale_result = main[main.index('if id == "gen_upscale_result"'):main.index('if id == "gen_copy_downloads"')]
+assert 'media.inspect(str.view(selected_result)' in upscale_result
+assert 'info.kind == media.Kind.Image' in upscale_result
+assert 'if kandinsky_method == 6 or kandinsky_method == 8 {4} else {2}' in upscale_result
+picture, video = upscale_result.split('if picture {', 1)[1].split('} else {', 1)
+assert 'scale:scale' in picture and 'scale:scale' in video
+assert 'task.spawn(picture_work, fn=generation.run_kandinsky_picture)' in picture
+assert 'task.spawn(video_work, fn=generation.run_kandinsky_video)' in video
 assert 'krea_session.run_to_png' in generate
 assert 'task.spawn(work,fn=generation.run_krea)' in main
 assert 'desk.clear_video(session,"result_video")' in main

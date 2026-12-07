@@ -1,6 +1,6 @@
-// Restore / Upscale with AIR's Kandinsky upscalers. They run as their own programs, installed beside MM-Air.exe:
-//   kandinsky-sr.exe          Kandinsky ImageSR 2.0, pictures, x2 / x4 (toolkits/kandinsky-sr)
-//   kandinsky6-upscale.exe    Kandinsky 6.0 VSR, video, x2 / x4, 4 steps (models/kandinsky6/bin/upscale.ai)
+// Restore / Upscale with AIR's Kandinsky upscalers, installed beside MM-Air.
+//   kandinsky-sr          Kandinsky ImageSR 2.0, pictures, x2 / x4 (toolkits/kandinsky-sr)
+//   kandinsky6-upscale    Kandinsky 6.0 VSR, video, x2 / x4, 4 steps (models/kandinsky6/bin/upscale.ai)
 // The generation's GPU context is closed before they start, so they have the card to themselves.
 module app.mm_air.kandinsky_post
 import "runtime_config.ai" as runtime_config
@@ -21,38 +21,43 @@ pub fn name_of(method:u32)->string effects {alloc} {
     else if method==7{"Kandinsky ImageSR 2x"}else{"Kandinsky ImageSR 4x"})
 }
 
-fn present(candidate:str)->bool effects {fs.meta} {
-  match files.exists(candidate){ok(found)=>found,err(_)=>false}
+fn model_directory(candidate:str)->bool effects {fs.meta} {
+  match files.is_dir(candidate){ok(found)=>found,err(_)=>false}
 }
 
-// The configured folder, else the first of E:/Models, C:/Models, D:/Models and ~/models that has it.
+// Windows checks its model drives in deployment order before the user's models directory.
 fn weights(key:str,name:str)->result<string,string> effects {alloc,env,fs.read,fs.meta} {
   match try runtime_config.value(key){
     some(value)=>{if str.len(str.view(value))>0{return result.ok(value)}},
     none=>{},}
-  let on_e=path.join("E:/Models",name)
-  if present(str.view(on_e)){return result.ok(on_e)}
-  let on_c=path.join("C:/Models",name)
-  if present(str.view(on_c)){return result.ok(on_c)}
-  let on_d=path.join("D:/Models",name)
-  if present(str.view(on_d)){return result.ok(on_d)}
-  match env.get("USERPROFILE"){
-    some(home)=>{let in_home=path.join(str.view(path.join(str.view(home),"models")),name)
-      if present(str.view(in_home)){return result.ok(in_home)}},
+  let windows=system.platform()=="windows"
+  if windows{
+    let on_e=path.join("E:/Models",name)
+    if model_directory(str.view(on_e)){return result.ok(on_e)}
+    let on_c=path.join("C:/Models",name)
+    if model_directory(str.view(on_c)){return result.ok(on_c)}
+    let on_d=path.join("D:/Models",name)
+    if model_directory(str.view(on_d)){return result.ok(on_d)}
+  }
+  match env.get(if windows{"USERPROFILE"}else{"HOME"}){
+    some(home)=>{if home!=""{
+      let in_home=path.join(str.view(path.join(str.view(home),"models")),name)
+      if model_directory(str.view(in_home)){return result.ok(in_home)}}},
     none=>{},}
   result.err(text.concat(text.concat(text.concat("Kandinsky weights ",name)," not found; set "),key))
 }
 
-// The configured program, else the one installed beside MM-Air.exe.
-fn program(key:str,name:str)->result<string,string> effects {alloc,env,fs.read,fs.meta} {
+// The configured program, else the host executable installed beside MM-Air.
+fn program(key:str,base:str)->result<string,string> effects {alloc,env,fs.read,fs.meta} {
   match try runtime_config.value(key){
     some(value)=>{if str.len(str.view(value))>0{return result.ok(value)}},
     none=>{},}
+  let name=system.executable_name(base)
   let running=match system.executable_path(){ok(value)=>value,
-    err(_)=>{return result.ok(string.copy(name))},}
-  let beside=path.join(str.view(path.dirname(str.view(running))),name)
-  if present(str.view(beside)){return result.ok(beside)}
-  result.err(text.concat(name," is not installed beside MM-Air.exe"))
+    err(_)=>{return result.ok(name)},}
+  let beside=path.join(str.view(path.dirname(str.view(running))),str.view(name))
+  match files.is_file(str.view(beside)){ok(true)=>{return result.ok(beside)},_=>{},}
+  result.err(text.concat(str.view(name)," is not installed beside MM-Air"))
 }
 
 // foo.png -> foo-kandinsky-x2.png; foo.mp4 -> foo-kandinsky-x4.mp4
@@ -82,7 +87,7 @@ fn run_logged(argv:array<string> own,what:str,log:str)->result<unit,string> effe
 
 pub fn run_image(source:str,output:str,scale:u64,work:str)->result<unit,string>
     effects {alloc,env,fs.meta,fs.read,fs.write,process} {
-  let exe=try program("MM_AIR_KANDINSKY_SR_EXE","kandinsky-sr.exe")
+  let exe=try program("MM_AIR_KANDINSKY_SR_EXE","kandinsky-sr")
   let model=try weights("MM_AIR_KANDINSKY_SR_DIR","Kandinsky-ImageSR-2.0")
   let log=text.concat(output,".kandinsky.log")
   let argv:array<string>=[exe,string.copy(source),string.copy(output),string.copy("--scale"),
@@ -103,7 +108,7 @@ fn read_count(file:str)->result<u64,string> effects {alloc,fs.read,fs.write} {
 // their own length afterwards, so every frame of the generation is kept.
 pub fn run_video(source:str,output:str,scale:u64,seed:u64,work:str)->result<unit,string>
     effects {alloc,env,fs.meta,fs.read,fs.write,process} {
-  let exe=try program("MM_AIR_KANDINSKY_VSR_EXE","kandinsky6-upscale.exe")
+  let exe=try program("MM_AIR_KANDINSKY_VSR_EXE","kandinsky6-upscale")
   let model=try weights("MM_AIR_KANDINSKY_VSR_DIR","Kandinsky-6.0-VSR-5s-Diffusers")
   let log=text.concat(output,".kandinsky.log")
   let probe=text.concat(output,".frames.txt")

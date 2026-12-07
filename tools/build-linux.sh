@@ -19,9 +19,12 @@ export LD_LIBRARY_PATH=$CUDA_HOME/lib:$cudnn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_
 
 "$tools/bin/airproj" --project "$app" --toolchain "$tools" build --mode release
 
-# The app reads its screens from <bin>/share/mm-air. Links, so an edited desktop.ui or
-# desktop.css shows on the next start without a rebuild.
+# Restore / Upscale starts the image and video tools from the app's binary directory.
 bin=$app/build/release/bin
+"$tools/bin/airc" build "$air/toolkits/kandinsky-sr/bin/kandinsky_sr.ai" --mode release -o "$bin/kandinsky-sr"
+"$tools/bin/airc" build "$air/models/kandinsky6/bin/upscale.ai" --mode release -o "$bin/kandinsky6-upscale"
+
+# Link the screens so edits to desktop.ui or desktop.css appear on the next start.
 share=$bin/share/mm-air
 mkdir -p "$share"
 ln -sfn "$app/desktop.ui" "$share/desktop.ui"
