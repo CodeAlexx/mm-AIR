@@ -47,6 +47,8 @@ pub fn main(args:view<str>)->i32
         let _=channel.close(receiver)
         return 2},}},none=>{},}
   match env.get("MM_AIR_H3_REFERENCE_MATCH"){some(_)=>{generation.enable_reference_video_match(job)},none=>{},}
+  // MM_AIR_H3_SELF_REFINE=SPEC runs the job with self-refining sampling (AIR std.inference.self_refine_gpu spec).
+  match env.get("MM_AIR_H3_SELF_REFINE"){some(spec)=>{generation.set_self_refine(job,str.view(spec))},none=>{},}
   var code:i32=1
   if movie_mode{
     var shot=movie.snapshot_shot(project,project.selected_shot)

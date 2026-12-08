@@ -835,6 +835,8 @@ pub type Job = struct {
   scratch_root: string,
   // The generation policy: the presets' policy with the request's sampler.
   policy: h3_policy.Policy,
+  // Self-refining sampling (AIR std.inference.self_refine_gpu spec text); "" = off.
+  self_refine: string = "",
   // The presets' Ref2VA rolling window length in frames.
   rolling_window_frames: u64,
   prompt: string,
@@ -1336,6 +1338,13 @@ pub fn enable_windowed(job:ref<Job>,window_frames:u64,overlap_frames:u64)
   struct.set(job,window_frames,field=window_frames)
   struct.set(job,overlap_frames,field=window_overlap_frames)
   result.ok(())
+}
+
+// Self-refining sampling for this job (spec text of AIR std.inference.self_refine_gpu; "" = off). The session checks
+// it when the run opens.
+pub fn set_self_refine(job:ref<Job>,spec:str) -> unit effects {alloc} {
+  let _=ref.swap(struct.borrow(job,field=self_refine),text.copy(spec))
+  ()
 }
 
 // Video Swap: blend the masked result over this video instead of <Video 1>.
@@ -2745,6 +2754,13 @@ fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
       let _selected: bool = session.set_text_key(sources, chosen_key)
     },
     none => {},
+  }
+
+  // Self-refining sampling: extra model calls at chosen steps (session.set_refine checks the spec).
+  match session.set_refine(sources, str.view(struct.borrow(job, field=self_refine)), job.seed) {
+    ok(_) => {},
+    err(problem) => { clean_scratch(str.view(scratch))
+      return outcome(false, str.view(output_path), str.view(problem)) },
   }
 
   let evaluations=str.view(string.from_int(job.evaluations))
