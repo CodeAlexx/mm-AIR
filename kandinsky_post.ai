@@ -56,7 +56,8 @@ fn program(key:str,base:str)->result<string,string> effects {alloc,env,fs.read,f
   let running=match system.executable_path(){ok(value)=>value,
     err(_)=>{return result.ok(name)},}
   let beside=path.join(str.view(path.dirname(str.view(running))),str.view(name))
-  match files.is_file(str.view(beside)){ok(true)=>{return result.ok(beside)},_=>{},}
+  let found=match files.is_file(str.view(beside)){ok(value)=>value,err(_)=>false,}
+  if found{return result.ok(beside)}
   result.err(text.concat(str.view(name)," is not installed beside MM-Air"))
 }
 
