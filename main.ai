@@ -59,6 +59,7 @@ import "safe_mode.ai" as safe_mode
 import std.safe_media as safe_media
 import "prompt_lab.ai" as prompt_lab
 import "h3image.ai" as h3image
+import "self_refine_ui.ai" as self_refine_ui
 import "charsheet_ui.ai" as charsheet_ui
 import "charsheet_job.ai" as charsheet_job
 import "ph3image.ai" as ph3image
@@ -1167,6 +1168,8 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
     text.contains("seed random deterministic",wanted))
   let _ = desk.set_bool(session,"gen_h3_core_group","visible",not image_model and
     (wanted == "" or text.contains("h3 task profile schedule evaluations",wanted)))
+  let _ = desk.set_bool(session,"gen_h3_refine_group","visible",not image_model and
+    (wanted == "" or text.contains("h3 self refine refining substeps extra calls strength threshold steps",wanted)))
   let _ = desk.set_bool(session,"gen_qwen_sampling","visible",qwen_image and
     (wanted == "" or text.contains(
       "qwen resolution schedule scheduler solver sampler noise bong math steps cfg",wanted)))
@@ -2067,6 +2070,8 @@ pub fn main(args: view<str>) -> i32
   var conditioner_projection_index: u32 = h3.projection_convrot_int8()
   var transformer_projection_index: u32 = h3.projection_convrot_int8()
   var attention_index: u32 = h3.attention_dense_int8()
+  // Self-refine section of the H3 panel (self_refine_ui.ai); off by default.
+  var refine_settings: self_refine_ui.Settings = self_refine_ui.defaults()
   var generation_mode: u32 = character_swap.standard()
   var character_sheet_mode: u32 = character_sheet.off()
   var character_sheet_style: u32 = character_sheet.keep_picture_style()
@@ -3128,6 +3133,8 @@ pub fn main(args: view<str>) -> i32
                 var restored_parameters: parameters.H3Parameters = value
                 text_encoder_index = if restored_parameters.text_key {1} else {0}
                 text_key_strength = restored_parameters.text_key_strength
+                refine_settings = self_refine_ui.from_spec(str.view(struct.borrow(restored_parameters,field=self_refine)))
+                self_refine_ui.show(session,refine_settings)
                 match parameters.decode_upscale(str.view(pending_parameters)) {
                   some(chosen) => {
                     let shown = h3_upscale_post.settings(chosen.kind,chosen.scale,chosen.tier,chosen.chain,seedvr2_audio)
@@ -5930,6 +5937,7 @@ pub fn main(args: view<str>) -> i32
               character_sheet_style = cast.sat(desk.number(event,"value"))
             }
             if id == "gen_profile" { profile_index = cast.sat(desk.number(event, "value")) }
+            let _refine_field: bool = self_refine_ui.update(refine_settings, id, event)
             if id == "gen_use_pi_h3" {
               use_pi_h3 = desk.boolean(event,"value")
               let _ = desk.set_bool(session,"gen_pi_h3_steps","visible",use_pi_h3)
@@ -9444,6 +9452,9 @@ pub fn main(args: view<str>) -> i32
                 generation_status(session,"Plato's Key reads text to video prompts only")
                 continue
               }
+              // Self-refine applies to Generate and Movie takes (and is saved with their parameters).
+              let refine_text: string = if id=="generate_action" or id=="queue_take" or id=="gen_save_parameters" {
+                self_refine_ui.spec(refine_settings) } else { string.new() }
               var request: h3.Request = h3.request(str.view(request_prompt), model_index, task_index,
                 if pi_h3_request {pi_h3_profile} else {profile_index}, conditioner_projection_index,
                 if pi_h3_request {h3.projection_convrot_int8()} else {transformer_projection_index},
@@ -9475,7 +9486,8 @@ pub fn main(args: view<str>) -> i32
                   continue },
               }
               if id == "gen_save_parameters" {
-                match parameters.encode_h3_text(request,generate_loras,text_key_request,text_key_strength) {
+                match parameters.encode_h3_refined(request,generate_loras,text_key_request,text_key_strength,
+                    option.none(),option.none(),str.view(refine_text)) {
                   ok(value) => {
                     save_parameter_snapshot(session,output_directory,value)
                   },
@@ -9602,7 +9614,7 @@ pub fn main(args: view<str>) -> i32
                   let continuation: option<chain_link.Link> = if id=="queue_take" {
                       chain_link.make_link(str.view(movie_motion_context),movie_motion_context_frames)
                     } else { option.none() }
-                  running_parameters = match parameters.encode_h3_full(request,generate_loras,text_key_request,text_key_strength,upscale_choice,continuation) {
+                  running_parameters = match parameters.encode_h3_refined(request,generate_loras,text_key_request,text_key_strength,upscale_choice,continuation,str.view(refine_text)) {
                     ok(value) => value,
                     err(message) => { let _ = desk.set_text(session, "status", message)
                       continue },
@@ -9629,6 +9641,7 @@ pub fn main(args: view<str>) -> i32
                     generation.enable_reference_video_match(job)
                   }
                   if guided { generation.enable_guide_video(job,str.view(swap_source_video)) }
+                  generation.set_self_refine(job,str.view(refine_text))
                   if pi_h3_request and pi_h3_dwd { generation.enable_pi_dwd(job) }
                   if text_key_request {
                     match generation.enable_text_key(job, text_key_strength) {

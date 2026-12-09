@@ -1186,6 +1186,13 @@ pub fn encode_h3_linked(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, 
 pub fn encode_h3_full(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, text_key: bool, text_key_strength: f64,
     upscale: option<UpscaleParams>, link: option<chain_link.Link> own)
     -> result<string,string> effects {alloc} {
+  encode_h3_refined(request,loras,text_key,text_key_strength,upscale,link,"")
+}
+
+// encode_h3_full plus the self-refine spec (member self_refine, written only when not "").
+pub fn encode_h3_refined(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, text_key: bool, text_key_strength: f64,
+    upscale: option<UpscaleParams>, link: option<chain_link.Link> own, self_refine: str)
+    -> result<string,string> effects {alloc} {
   try validate_loras(loras)
   var out: codec.Writer = codec.writer()
   codec.begin_object(out)
@@ -1211,6 +1218,7 @@ pub fn encode_h3_full(request: ref<h3.Request>, loras: ref<array<LoraEntry>>, te
     codec.field_bool(out, "text_key", true)
     codec.field_f64(out, "text_key_strength", text_key_strength)
   }
+  if str.len(self_refine) != 0 { codec.field_text(out, "self_refine", self_refine) }
   codec.key(out,"loras")
   codec.begin_array(out)
   var lora_index: u64 = 0
@@ -1375,7 +1383,9 @@ pub type H3Parameters = struct {
   loras: array<LoraEntry>,
   // Text encoder "Plato's Key" and its strength (members text_key / text_key_strength; absent = the 32B encoder).
   text_key: bool = false,
-  text_key_strength: f64 = 1.0
+  text_key_strength: f64 = 1.0,
+  // Self-refining sampling spec (member self_refine; absent = off).
+  self_refine: string = ""
 }
 
 pub fn decode_h3(source: str) -> result<H3Parameters,string> effects {alloc} {
@@ -1393,7 +1403,12 @@ pub fn decode_h3(source: str) -> result<H3Parameters,string> effects {alloc} {
     some(node) => match json.as_f64(document,node) { some(value) => value, none => 1.0, },
     none => 1.0,
   }
-  result.ok(H3Parameters {request: request,loras: loras,text_key: text_key,text_key_strength: text_key_strength})
+  let self_refine: string = match json.get(document,json.root(),"self_refine") {
+    some(node) => match json.as_string(document,node) { some(value) => value, none => string.new(), },
+    none => string.new(),
+  }
+  result.ok(H3Parameters {request: request,loras: loras,text_key: text_key,text_key_strength: text_key_strength,
+    self_refine: self_refine})
 }
 
 // What made a result, for the line under the Generate preview: the model and settings on
