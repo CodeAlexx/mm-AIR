@@ -606,14 +606,17 @@ pub fn decode_ph3image(source:str) -> result<PH3ImageRequest,string> effects {al
 // stored. width/height 0 (edits only) keep Picture 1's size. `snapback`: paste the unchanged areas back from
 // Picture 1 (only when the result is Picture 1's size).
 pub type Ideogram46Request = struct {
-  prompt:string,output:string,images:array<string>,width:u64,height:u64,seed:u64,snapback:bool
+  prompt:string,output:string,images:array<string>,width:u64,height:u64,seed:u64,snapback:bool,
+  // Magic prompt (text to image only): the plain prompt is rewritten into the JSON caption first (absent in
+  // older files: off)
+  magic:bool=false
 } derive codec(strict)
 type Ideogram46File=struct {schema:string,request:Ideogram46Request} derive codec(strict)
 pub fn ideogram46_schema() -> str effects {} { "mm-air.ideogram46.parameters.v1" }
 // Four pictures here (the model takes more, up to 20480 reference tokens: twenty 1024 pictures).
 pub fn ideogram46_max_images() -> u64 effects {} { 4 }
 pub fn ideogram46_defaults() -> Ideogram46Request effects {alloc} {
-  Ideogram46Request {prompt:"",output:"",images:[],width:1024,height:1024,seed:42,snapback:false}
+  Ideogram46Request {prompt:"",output:"",images:[],width:1024,height:1024,seed:42,snapback:false,magic:false}
 }
 pub fn ideogram46_is_edit(request:ref<Ideogram46Request>) -> bool effects {} {
   array.len(struct.borrow(request,field=images))>0
@@ -657,7 +660,7 @@ pub fn copy_ideogram46(request:ref<Ideogram46Request>) -> Ideogram46Request effe
   }
   Ideogram46Request {prompt:string.copy(struct.borrow(request,field=prompt)),
     output:string.copy(struct.borrow(request,field=output)),images:images,width:request.width,height:request.height,
-    seed:request.seed,snapback:request.snapback}
+    seed:request.seed,snapback:request.snapback,magic:request.magic}
 }
 pub fn encode_ideogram46(request:ref<Ideogram46Request>) -> result<string,string> effects {alloc} {
   let _=try validate_ideogram46(request)

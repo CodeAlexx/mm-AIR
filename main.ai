@@ -1165,6 +1165,8 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
     (wanted=="" or text.contains("sampling preset sampler schedule steps shift lcm noise euler res er-sde stock",wanted)))
   let _=desk.set_bool(session,"gen_ph3image_group","visible",ph3 and
     (wanted=="" or text.contains("prompt upsampler upsample rewrite",wanted)))
+  let _=desk.set_bool(session,"gen_ideogram_group","visible",ideo and
+    (wanted=="" or text.contains("magic prompt expand expander rewrite caption",wanted)))
   let _=desk.set_bool(session,"gen_image_sampling","visible",(moss or fibo) and
     (wanted=="" or text.contains("sampling sampler schedule noise bong math steps cfg guidance shift speed fast negative prompt",wanted)))
   let _=desk.set_bool(session,"gen_prompt_images","visible",moss and
@@ -2284,6 +2286,7 @@ pub fn main(args: view<str>) -> i32
   var qwen_edit_ph3_size:u64=0
   var qwen_edit_ph3_upsample:bool=true
   var generate_ph3_upsample:bool=true
+  var generate_ideogram_magic:bool=true
   // true: Image Edit runs Ideogram 4.6 (model list entry 5); never true together with the ones above.
   var qwen_edit_ideogram:bool=false
   var qwen_edit_ideogram_snapback:bool=false
@@ -2849,6 +2852,8 @@ pub fn main(args: view<str>) -> i32
                     saved_image_height=height
                     output_media=string.copy(struct.borrow(request,field=output))
                     saved_image_output=string.copy(output_media)
+                    generate_ideogram_magic=request.magic
+                    let _=desk.set_bool(session,"gen_ideogram_magic","active",generate_ideogram_magic)
                     resolution_index=h3.resolution_custom()
                     character_sheet_mode=character_sheet.off()
                     let _=desk.set_number(session,"gen_character_sheet_mode","selected",0.0)
@@ -5937,7 +5942,8 @@ pub fn main(args: view<str>) -> i32
                 if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
               }
               if model_index==parameters.ideogram46_model_index(){
-                let absent=ideogram46.missing()
+                var absent=ideogram46.missing()
+                if str.len(str.view(absent))==0{absent=ideogram46.missing_magic(generate_ideogram_magic)}
                 if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
               }
               if current_image_model {
@@ -6257,6 +6263,12 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="gen_ph3image_upsample"{
               generate_ph3_upsample=desk.boolean(event,"value")
+              continue
+            }
+            if id=="gen_ideogram_magic"{
+              generate_ideogram_magic=desk.boolean(event,"value")
+              let absent=ideogram46.missing_magic(generate_ideogram_magic)
+              if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
               continue
             }
             if id=="qwen_edit_ph3image_size"{
@@ -8431,7 +8443,8 @@ pub fn main(args: view<str>) -> i32
               }
               var sidecars:array<string> = [text.concat(str.view(deleting),".json"),
                 text.concat(str.view(deleting),".seedvr2.json"),
-                text.concat(str.view(deleting),".relayvsr.json")]
+                text.concat(str.view(deleting),".relayvsr.json"),
+                text.concat(str.view(deleting),".caption.json")]
               var sidecar_index:u64=0
               loop {
                 if sidecar_index >= array.len(sidecars){break}
@@ -9355,6 +9368,7 @@ pub fn main(args: view<str>) -> i32
                 struct.set(request,width,field=width)
                 struct.set(request,height,field=height)
                 struct.set(request,if seed<0{time.monotonic_ns()}else{cast.wrap(seed)},field=seed)
+                struct.set(request,generate_ideogram_magic,field=magic)
                 if id=="gen_save_parameters"{
                   match parameters.encode_ideogram46(request){
                     ok(value)=>{save_parameter_snapshot(session,output_directory,value)},
@@ -9362,7 +9376,8 @@ pub fn main(args: view<str>) -> i32
                   }
                   continue
                 }
-                let absent=ideogram46.missing()
+                var absent=ideogram46.missing()
+                if str.len(str.view(absent))==0{absent=ideogram46.missing_magic(request.magic)}
                 if str.len(str.view(absent))>0{
                   generation_status(session,str.view(absent))
                   continue

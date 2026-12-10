@@ -4,8 +4,14 @@
 // Resident for the 12 steps, then the VAE. This module only resolves the folder, builds the request and
 // reports the result.
 //
-// The folder comes from the runtime configuration (environment or runtime.json) and falls back to
-// ~/models: MM_AIR_IDEOGRAM46_ROOT (the Ideogram-4.6-dev-fp8 download).
+// Magic prompt (Generate only, the box under Model): before the picture, the plain prompt is rewritten into the
+// JSON caption Ideogram 4.6 was trained on, by Qwen3-VL-8B-Instruct with the weights folder's magic_prompt_lora
+// (AIR's models/ideogram46 magic_run: opened, two calls, closed). A prompt that is a caption already (starts
+// with "{") is passed as it is. The caption used is written beside the picture as PICTURE.caption.json.
+//
+// The folders come from the runtime configuration (environment or runtime.json) and fall back to
+// ~/models: MM_AIR_IDEOGRAM46_ROOT (the Ideogram-4.6-dev-fp8 download) and MM_AIR_IDEOGRAM46_MAGIC_MODEL
+// (Qwen3-VL-8B-Instruct).
 module app.mm_air.ideogram46
 import std.channel as channel
 import std.files as files
@@ -13,6 +19,7 @@ import std.path as path
 import std.system as system
 import std.text as text
 import ".air/deps/ideogram46/generate.ai" as ideogram_generate
+import ".air/deps/ideogram46/magic_run.ai" as magic_run
 import "generate.ai" as generation
 import "parameters.ai" as parameters
 import "runtime_config.ai" as runtime_config
@@ -31,6 +38,25 @@ pub fn model_root()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
     none=>{},
   }
   result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/Ideogram-4.6-dev-fp8"),none=>string.new(),})
+}
+
+pub fn magic_model()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
+  match try runtime_config.value("MM_AIR_IDEOGRAM46_MAGIC_MODEL"){
+    some(value)=>{if text.trim(str.view(value))!=""{return result.ok(value)}},
+    none=>{},
+  }
+  result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/Qwen3-VL-8B-Instruct"),none=>string.new(),})
+}
+
+// Empty when the magic prompt is off or its files are on this computer; else one short sentence.
+pub fn missing_magic(on:bool)->string effects{alloc,env,fs.read,fs.meta}{
+  if not on{return string.new()}
+  let root=match model_root(){ok(value)=>value,err(message)=>{return message},}
+  let model=match magic_model(){ok(value)=>value,err(message)=>{return message},}
+  var absent=magic_run.missing(str.view(model),str.view(magic_run.lora_directory(str.view(root))))
+  if array.len(absent)==0{return string.new()}
+  text.concat("The magic prompt needs ",text.concat(str.view(array.borrow(absent,0)),
+    " (set MM_AIR_IDEOGRAM46_MAGIC_MODEL to the Qwen3-VL-8B-Instruct folder, or untick Magic prompt)"))
 }
 
 // Empty when every file the model needs is on this computer; else one short sentence.
@@ -84,9 +110,29 @@ fn run_inner(request:ref<parameters.Ideogram46Request>,sender:ref<option<channel
   match files.mkdirs(str.view(scratch)){ok(_)=>{},err(_)=>{return failure(str.view(output),"Cannot create the Ideogram 4.6 scratch folder")},}
   let _made=files.mkdirs(str.view(path.dirname(str.view(output))))
 
+  // Magic prompt first (text to image only): the language model is closed again before the image model loads.
+  var prompt=string.copy(struct.borrow(request,field=prompt))
+  if request.magic and not edit and not magic_run.is_caption(str.view(prompt)){
+    let absent_magic=missing_magic(true)
+    if str.len(str.view(absent_magic))>0{return failure(str.view(output),str.view(absent_magic))}
+    let model=match magic_model(){ok(value)=>value,err(message)=>{return failure(str.view(output),message)},}
+    generation.report(sender,"Writing the magic prompt (Qwen3-VL-8B)")
+    match magic_run.expand_prompt(str.view(model),str.view(magic_run.lora_directory(str.view(root))),
+        str.view(path.join(str.view(scratch),"magic")),str.view(prompt),request.width,request.height,request.seed){
+      ok(made)=>{
+        var expanded=made
+        prompt=ref.swap(struct.borrow(expanded,field=caption),string.new())
+        let _=files.write_text(str.view(text.concat(str.view(output),".caption.json")),str.view(prompt))
+        let seconds=number((expanded.load_ms+expanded.expand_ms)/1000)
+        generation.report(sender,str.view(text.concat("Magic prompt written in ",text.concat(str.view(seconds)," s"))))
+      },
+      err(message)=>{return failure(str.view(output),str.view(text.concat("Magic prompt: ",str.view(message))))},
+    }
+  }
+
   // The model's own request (V4_6_TURBO_12: 12 steps, no guidance, no negative prompt). width and height 0
   // (edit) return Picture 1's size; the model works that out.
-  var form=ideogram_generate.request(str.view(root),str.view(struct.borrow(request,field=prompt)),request.width,
+  var form=ideogram_generate.request(str.view(root),str.view(prompt),request.width,
     request.height,request.seed,str.view(output))
   let _=ref.swap(struct.borrow(form,field=work_dir),string.copy(str.view(scratch)))
   struct.set(form,request.snapback,field=snapback)
