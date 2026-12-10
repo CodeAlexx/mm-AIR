@@ -800,6 +800,7 @@ fn show_edit_model(session:ref<desk.Session>,fibo:bool,fibo_int8:bool,is_h3i:boo
   let _=desk.set_bool(session,"qwen_edit_match_source","visible",fibo or is_h3i or ideo)
   // Ideogram 4.6: snapback; the size is "Keep the first image's size" or Width and Height.
   let _=desk.set_bool(session,"qwen_edit_ideogram_snapback","visible",ideo)
+  let _=desk.set_bool(session,"qwen_edit_ideogram_magic","visible",ideo)
   // P-H3-Image: a size list and the prompt upsampler; Width and Height are the size of its "Custom" entry.
   var ph3_only:array<string> = ["qwen_edit_ph3image_size_label","qwen_edit_ph3image_size","qwen_edit_ph3image_upsample"]
   index=0
@@ -2290,6 +2291,8 @@ pub fn main(args: view<str>) -> i32
   // true: Image Edit runs Ideogram 4.6 (model list entry 5); never true together with the ones above.
   var qwen_edit_ideogram:bool=false
   var qwen_edit_ideogram_snapback:bool=false
+  // Image Edit's Ideogram 4.6 magic prompt (the instruction rewritten into the edit caption first).
+  var qwen_edit_ideogram_magic:bool=true
   var qwen_edit_expander:string=string.copy("off")
   var qwen_edit_lora:array<parameters.LoraEntry>=[]
   var generate_expander:string=string.copy("off")
@@ -2810,6 +2813,8 @@ pub fn main(args: view<str>) -> i32
                     }
                     qwen_edit_ideogram_snapback=request.snapback
                     let _=desk.set_bool(session,"qwen_edit_ideogram_snapback","active",qwen_edit_ideogram_snapback)
+                    qwen_edit_ideogram_magic=request.magic
+                    let _=desk.set_bool(session,"qwen_edit_ideogram_magic","active",qwen_edit_ideogram_magic)
                     qwen_edit_seed=request.seed
                     let restored_seed:i64=cast.sat(request.seed)
                     let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(restored_seed)))
@@ -6280,6 +6285,12 @@ pub fn main(args: view<str>) -> i32
               qwen_edit_ideogram_snapback=desk.boolean(event,"value")
               continue
             }
+            if id=="qwen_edit_ideogram_magic"{
+              qwen_edit_ideogram_magic=desk.boolean(event,"value")
+              let absent=ideogram46.missing_magic(qwen_edit_ideogram_magic)
+              if str.len(str.view(absent))>0{let _=desk.set_text(session,"qwen_edit_status",str.view(absent))}
+              continue
+            }
             if id=="qwen_edit_ph3image_upsample"{
               qwen_edit_ph3_upsample=desk.boolean(event,"value")
               edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample,qwen_edit_ideogram)
@@ -6738,7 +6749,8 @@ pub fn main(args: view<str>) -> i32
                   let _=desk.set_text(session,"qwen_edit_status","Face / head / body swap uses Qwen-Image-2.1: pick that model or turn the swap off")
                   continue
                 }
-                let absent=ideogram46.missing()
+                var absent=ideogram46.missing()
+                if str.len(str.view(absent))==0{absent=ideogram46.missing_magic(qwen_edit_ideogram_magic)}
                 if str.len(str.view(absent))>0{
                   let _=desk.set_text(session,"qwen_edit_status",str.view(absent))
                   continue
@@ -6747,6 +6759,7 @@ pub fn main(args: view<str>) -> i32
                 let _=ref.swap(struct.borrow(ideo_request,field=prompt),string.copy(str.view(qwen_edit_prompt)))
                 let _=ref.swap(struct.borrow(ideo_request,field=images),copy_paths(qwen_edit_references))
                 struct.set(ideo_request,qwen_edit_ideogram_snapback,field=snapback)
+                struct.set(ideo_request,qwen_edit_ideogram_magic,field=magic)
                 struct.set(ideo_request,if qwen_edit_match_source{0}else{qwen_edit_width},field=width)
                 struct.set(ideo_request,if qwen_edit_match_source{0}else{qwen_edit_height},field=height)
                 struct.set(ideo_request,qwen_edit_seed,field=seed)

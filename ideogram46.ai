@@ -4,10 +4,12 @@
 // Resident for the 12 steps, then the VAE. This module only resolves the folder, builds the request and
 // reports the result.
 //
-// Magic prompt (Generate only, the box under Model): before the picture, the plain prompt is rewritten into the
-// JSON caption Ideogram 4.6 was trained on, by Qwen3-VL-8B-Instruct with the weights folder's magic_prompt_lora
-// (AIR's models/ideogram46 magic_run: opened, two calls, closed). A prompt that is a caption already (starts
-// with "{") is passed as it is. The caption used is written beside the picture as PICTURE.caption.json.
+// Magic prompt (Generate: the box under Model; Image Edit: the box under Snapback): before the picture, the
+// plain prompt is rewritten into the JSON caption Ideogram 4.6 was trained on, by Qwen3-VL-8B-Instruct with the
+// weights folder's magic_prompt_lora (AIR's models/ideogram46 magic_run: opened, used, closed). Text to image is
+// two calls (brief, caption); an edit is one call that also sees the pictures and writes the instruction caption.
+// A prompt that is a caption already (starts with "{") is passed as it is. The caption used is written beside the
+// picture as PICTURE.caption.json.
 //
 // The folders come from the runtime configuration (environment or runtime.json) and fall back to
 // ~/models: MM_AIR_IDEOGRAM46_ROOT (the Ideogram-4.6-dev-fp8 download) and MM_AIR_IDEOGRAM46_MAGIC_MODEL
@@ -110,15 +112,23 @@ fn run_inner(request:ref<parameters.Ideogram46Request>,sender:ref<option<channel
   match files.mkdirs(str.view(scratch)){ok(_)=>{},err(_)=>{return failure(str.view(output),"Cannot create the Ideogram 4.6 scratch folder")},}
   let _made=files.mkdirs(str.view(path.dirname(str.view(output))))
 
-  // Magic prompt first (text to image only): the language model is closed again before the image model loads.
+  // Magic prompt first: the language model is closed again before the image model loads.
   var prompt=string.copy(struct.borrow(request,field=prompt))
-  if request.magic and not edit and not magic_run.is_caption(str.view(prompt)){
+  if request.magic and not magic_run.is_caption(str.view(prompt)){
     let absent_magic=missing_magic(true)
     if str.len(str.view(absent_magic))>0{return failure(str.view(output),str.view(absent_magic))}
     let model=match magic_model(){ok(value)=>value,err(message)=>{return failure(str.view(output),message)},}
-    generation.report(sender,"Writing the magic prompt (Qwen3-VL-8B)")
-    match magic_run.expand_prompt(str.view(model),str.view(magic_run.lora_directory(str.view(root))),
-        str.view(path.join(str.view(scratch),"magic")),str.view(prompt),request.width,request.height,request.seed){
+    generation.report(sender,if edit{"Writing the edit magic prompt (Qwen3-VL-8B looks at the pictures)"}else{"Writing the magic prompt (Qwen3-VL-8B)"})
+    let lora=magic_run.lora_directory(str.view(root))
+    let magic_work=path.join(str.view(scratch),"magic")
+    let expansion=if edit{
+      magic_run.expand_edit(str.view(model),str.view(lora),str.view(magic_work),str.view(prompt),
+        struct.borrow(request,field=images),request.seed)
+    }else{
+      magic_run.expand_prompt(str.view(model),str.view(lora),str.view(magic_work),str.view(prompt),request.width,
+        request.height,request.seed)
+    }
+    match expansion{
       ok(made)=>{
         var expanded=made
         prompt=ref.swap(struct.borrow(expanded,field=caption),string.new())

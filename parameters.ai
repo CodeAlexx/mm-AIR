@@ -607,8 +607,8 @@ pub fn decode_ph3image(source:str) -> result<PH3ImageRequest,string> effects {al
 // Picture 1 (only when the result is Picture 1's size).
 pub type Ideogram46Request = struct {
   prompt:string,output:string,images:array<string>,width:u64,height:u64,seed:u64,snapback:bool,
-  // Magic prompt (text to image only): the plain prompt is rewritten into the JSON caption first (absent in
-  // older files: off)
+  // Magic prompt: the plain prompt (text to image) or edit instruction (with the pictures) is rewritten into
+  // the JSON caption first (absent in older files: off)
   magic:bool=false
 } derive codec(strict)
 type Ideogram46File=struct {schema:string,request:Ideogram46Request} derive codec(strict)
