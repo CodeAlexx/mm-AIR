@@ -423,7 +423,7 @@ pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.read,io.write} {
   if array.len(struct.borrow(old_back,field=prompt_images))!=0 or old_back.text_strength!=1.0 or
      old_back.vision_size!=384 or old_back.prompt!="a lighthouse" { return 1 }
   // Fibo 2.0: Dev on Generate (index 6), Edit Turbo on Image Edit; defaults, round trip, refusals.
-  if parameters.fibo_dev_model_index()!=6 or not parameters.image_model(6) or parameters.image_model(9) { return 1 }
+  if parameters.fibo_dev_model_index()!=6 or not parameters.image_model(6) or parameters.image_model(10) { return 1 }
   if parameters.h3image_model_index()!=7 or not parameters.image_model(7) or not parameters.uses_image_geometry(7) { return 1 }
   var fibo=parameters.fibo_defaults_for(false)
   if fibo.steps!=50 or fibo.guidance!=5.0 or fibo.width!=1024 { return 1 }
@@ -637,6 +637,46 @@ pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.read,io.write} {
      parameters.image_sampler_index("dpmpp_2s")!=9 or parameters.sampler_schedule_name(2)!="bong_tangent" { return 61 }
   if not expect_error("{\"schema\":\"mm-air.generate.parameters\",\"version\":99}") { return 1 }
   // Persist the requested fractional seconds, recomputing delivery frames on
+  // Ideogram 4.6: list place 9 (after P-H3-Image), shares the image models' remembered size. Codes 121+.
+  if parameters.ideogram46_model_index()!=9 or not parameters.image_model(9) or not parameters.uses_image_geometry(9) or
+     parameters.image_model(10) or parameters.flux1_model_index()!=10 { return 121 }
+  var ideo=parameters.ideogram46_defaults()
+  let _=ref.swap(struct.borrow(ideo,field=prompt),string.copy("A man reading on a bench, a sign says CITY LIBRARY"))
+  let _=ref.swap(struct.borrow(ideo,field=output),string.copy("/out/ideogram46.png"))
+  let ideo_json=match parameters.encode_ideogram46(ideo){ok(value)=>value,err(_)=>{return 122},}
+  if not parameters.is_ideogram46(ideo_json) or parameters.is_ph3image(ideo_json) or parameters.is_h3image(ideo_json) or
+     parameters.is_fibo(ideo_json) or parameters.is_moss(ideo_json) or parameters.is_ideogram46(tall_json) { return 123 }
+  var ideo_back=match parameters.decode_ideogram46(ideo_json){ok(value)=>value,err(_)=>{return 124},}
+  if parameters.ideogram46_is_edit(ideo_back) or ideo_back.width!=1024 or ideo_back.seed!=42 or ideo_back.snapback { return 125 }
+  // text to image: sides in 16-pixel steps; 0 (keep the picture's size) is for edits only
+  struct.set(ideo,1000,field=width)
+  match parameters.validate_ideogram46(ideo){ok(_)=>{return 126},err(_)=>{},}
+  struct.set(ideo,0,field=width)
+  struct.set(ideo,0,field=height)
+  match parameters.validate_ideogram46(ideo){ok(_)=>{return 126},err(_)=>{},}
+  struct.set(ideo,1360,field=width)
+  struct.set(ideo,768,field=height)
+  match parameters.validate_ideogram46(ideo){ok(_)=>{},err(_)=>{return 127},}
+  // edit: 1 to 4 pictures, Picture 1's size kept with 0x0, snapback stored
+  struct.set(ideo,0,field=width)
+  struct.set(ideo,0,field=height)
+  struct.set(ideo,true,field=snapback)
+  var ideo_picture:u64=0
+  loop{
+    if ideo_picture>=4{break}
+    array.push(struct.borrow(ideo,field=images),text.concat("/in/p",str.view(text.concat(str.view(string.from_int(cast.sat(ideo_picture))),".webp"))))
+    ideo_picture=ideo_picture+1
+  }
+  let ideo_edit_json=match parameters.encode_ideogram46(ideo){ok(value)=>value,err(_)=>{return 128},}
+  var ideo_edit_back=match parameters.decode_ideogram46(ideo_edit_json){ok(value)=>value,err(_)=>{return 129},}
+  if not parameters.ideogram46_is_edit(ideo_edit_back) or array.len(struct.borrow(ideo_edit_back,field=images))!=4 or
+     ideo_edit_back.width!=0 or not ideo_edit_back.snapback { return 130 }
+  array.push(struct.borrow(ideo,field=images),string.copy("/in/p4.png"))
+  match parameters.validate_ideogram46(ideo){ok(_)=>{return 131},err(_)=>{},}
+  let _=array.pop(struct.borrow(ideo,field=images))
+  match parameters.decode_ideogram46(tall_json){ok(_)=>{return 132},err(_)=>{},}
+  var summary=parameters.result_summary(str.view(ideo_json))
+  if array.len(summary)!=2 or not str.starts_with(str.view(array.borrow(summary,0)),"Ideogram 4.6 · 1024×1024") { return 133 }
   // the native 24 FPS clock when parameters are loaded or reused.
   if not geometry_round_trip(832, 480, 10.25, 246) or
      not geometry_round_trip(960, 544, 7.5, 180) or

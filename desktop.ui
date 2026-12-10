@@ -137,7 +137,7 @@
     <property name="text">Your current production-ready result will appear here.</property>
   </object>
 
-  <object class="GtkStringList" id="qwen_edit_model_list"><items><item>Qwen-Image-2.1</item><item>Fibo 2.0 Edit Turbo</item><item>MiniMax H3-Image</item><item>P-H3-Image</item><item>Fibo 2.0 Edit Turbo INT8</item></items></object>
+  <object class="GtkStringList" id="qwen_edit_model_list"><items><item>Qwen-Image-2.1</item><item>Fibo 2.0 Edit Turbo</item><item>MiniMax H3-Image</item><item>P-H3-Image</item><item>Fibo 2.0 Edit Turbo INT8</item><item>Ideogram 4.6</item></items></object>
   <object class="GtkStringList" id="h3image_size_list"><items><item>1:1 · 2048×2048</item><item>16:9 · 2720×1536</item><item>9:16 · 1536×2720</item><item>1:1 · 1024×1024</item><item>1:1 · 4096×4096</item><item>16:9 · 5952×3360</item><item>3:1 · 3552×1184</item><item>Custom</item></items></object>
   <object class="GtkStringList" id="ph3image_size_list"><items><item>1:1 · 2912×2912</item><item>4:3 · 3360×2496</item><item>3:4 · 2496×3360</item><item>3:2 · 3552×2368</item><item>2:3 · 2368×3552</item><item>16:9 · 3872×2176</item><item>9:16 · 2176×3872</item><item>Custom</item></items></object>
   <object class="GtkStringList" id="ph3image_edit_size_list"><items><item>Picture 1 size</item><item>1:1 · 2048×2048</item><item>4:3 · 2368×1760</item><item>3:4 · 1760×2368</item><item>3:2 · 2496×1664</item><item>2:3 · 1664×2496</item><item>16:9 · 2720×1536</item><item>9:16 · 1536×2720</item><item>Custom</item></items></object>
@@ -158,7 +158,7 @@
   <object class="GtkStringList" id="qwen_edit_swap_list"><items><item>Off</item><item>Head swap v1.1</item><item>Body swap v1.0</item></items></object>
   <object class="GtkAdjustment" id="qwen_edit_swap_strength_adjustment"><property name="lower">-4</property><property name="upper">4</property><property name="step-increment">0.05</property><property name="value">1</property></object>
   <object class="GtkStringList" id="gen_model_list">
-    <items><item>MiniMax H3 Base</item><item>MiniMax H3 Reference</item><item>Krea 2 Turbo</item><item>Qwen-Image-2.1</item><item>MOSS-Image Base</item><item>MOSS-Image SFT</item><item>Fibo 2.0</item><item>MiniMax H3-Image</item><item>P-H3-Image</item></items>
+    <items><item>MiniMax H3 Base</item><item>MiniMax H3 Reference</item><item>Krea 2 Turbo</item><item>Qwen-Image-2.1</item><item>MOSS-Image Base</item><item>MOSS-Image SFT</item><item>Fibo 2.0</item><item>MiniMax H3-Image</item><item>P-H3-Image</item><item>Ideogram 4.6</item></items>
   </object>
   <object class="GtkStringList" id="krea_resolution_list"><items><item>1:1 · 1024×1024</item><item>Custom</item></items></object>
   <object class="GtkStringList" id="krea_scheduler_list"><items><item>Creator Turbo Flow</item></items></object>
@@ -1259,6 +1259,7 @@
                   <child><object class="GtkLabel" id="qwen_edit_ph3image_size_label"><property name="label">Size</property><property name="visible">false</property><property name="xalign">0</property><style><class name="field-label"/></style></object></child>
                   <child><object class="GtkDropDown" id="qwen_edit_ph3image_size"><property name="model">ph3image_edit_size_list</property><property name="selected">0</property><property name="visible">false</property></object></child>
                   <child><object class="GtkCheckButton" id="qwen_edit_ph3image_upsample"><property name="label">Prompt upsampler</property><property name="active">true</property><property name="visible">false</property></object></child>
+                  <child><object class="GtkCheckButton" id="qwen_edit_ideogram_snapback"><property name="label">Snapback (paste unchanged areas back from Picture 1)</property><property name="active">false</property><property name="visible">false</property><property name="tooltip-text">Only when the result is Picture 1's size. Off by default: on the B70 a full colour change came back blotchy with it on.</property></object></child>
                   <child><object class="GtkLabel" id="qwen_edit_expander_label"><property name="label">Prompt expander</property><property name="visible">false</property><property name="xalign">0</property><style><class name="field-label"/></style></object></child>
                   <child><object class="GtkDropDown" id="qwen_edit_expander"><property name="model">h3image_edit_expander_list</property><property name="selected">0</property><property name="visible">false</property></object></child>
                   <child><object class="GtkLabel" id="qwen_edit_h3image_recipe_label"><property name="label">Preset</property><property name="visible">false</property><property name="xalign">0</property><style><class name="field-label"/></style></object></child>

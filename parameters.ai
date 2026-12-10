@@ -26,14 +26,16 @@ pub fn is_moss_model(model:u32) -> bool effects {} { model==4 or model==5 }
 pub fn fibo_dev_model_index() -> u32 effects {} { 6 }
 pub fn h3image_model_index() -> u32 effects {} { 7 }
 pub fn ph3image_model_index() -> u32 effects {} { 8 }
-pub fn image_model(model:u32) -> bool effects {} { model>=2 and model<=8 }
+pub fn ideogram46_model_index() -> u32 effects {} { 9 }
+pub fn image_model(model:u32) -> bool effects {} { model>=2 and model<=9 }
 // Image models that share Generate's Sampling panel and remembered size (not Krea or Qwen).
 pub fn uses_image_geometry(model:u32) -> bool effects {} {
-  is_moss_model(model) or model==fibo_dev_model_index() or model==h3image_model_index()
+  is_moss_model(model) or model==fibo_dev_model_index() or model==h3image_model_index() or
+    model==ideogram46_model_index()
 }
 // The Windows presenter's FLUX.1 id. Nothing reads it and it is never saved; it has its own number, after the
 // desktop dropdown positions.
-pub fn flux1_model_index() -> u32 effects {} { 9 }
+pub fn flux1_model_index() -> u32 effects {} { 10 }
 pub type Flux1Request=struct {prompt:string,output:string,width:u64,height:u64,steps:u64,seed:u64,guidance:f64} derive codec(strict)
 type Flux1File=struct {schema:string,request:Flux1Request} derive codec(strict)
 pub fn flux1_defaults() -> Flux1Request effects {alloc} {
@@ -596,6 +598,82 @@ pub fn decode_ph3image(source:str) -> result<PH3ImageRequest,string> effects {al
   if file.schema!=ph3image_schema() {return result.err("Unsupported P-H3-Image parameter file")}
   let _=try validate_ph3image(struct.borrow(file,field=request))
   result.ok(struct.replace(file,ph3image_defaults(),field=request))
+}
+
+// Ideogram 4.6 dev (fp8): text to image on Generate, edit with 1 to 4 reference pictures on Image Edit (one
+// request type; `images` empty is text to image, Picture 1 is the model's "image 1", the one edited). Steps
+// (the V4_6_TURBO_12 preset's 12), guidance (none) and negative prompt (none) are the model's own and are not
+// stored. width/height 0 (edits only) keep Picture 1's size. `snapback`: paste the unchanged areas back from
+// Picture 1 (only when the result is Picture 1's size).
+pub type Ideogram46Request = struct {
+  prompt:string,output:string,images:array<string>,width:u64,height:u64,seed:u64,snapback:bool
+} derive codec(strict)
+type Ideogram46File=struct {schema:string,request:Ideogram46Request} derive codec(strict)
+pub fn ideogram46_schema() -> str effects {} { "mm-air.ideogram46.parameters.v1" }
+// Four pictures here (the model takes more, up to 20480 reference tokens: twenty 1024 pictures).
+pub fn ideogram46_max_images() -> u64 effects {} { 4 }
+pub fn ideogram46_defaults() -> Ideogram46Request effects {alloc} {
+  Ideogram46Request {prompt:"",output:"",images:[],width:1024,height:1024,seed:42,snapback:false}
+}
+pub fn ideogram46_is_edit(request:ref<Ideogram46Request>) -> bool effects {} {
+  array.len(struct.borrow(request,field=images))>0
+}
+pub fn validate_ideogram46(request:ref<Ideogram46Request>) -> result<unit,string> effects {alloc} {
+  let edit=ideogram46_is_edit(request)
+  if text.trim(struct.borrow(request,field=prompt))=="" {
+    return result.err(if edit{"Write the edit instruction first"}else{"Write a prompt first"})
+  }
+  let count=array.len(struct.borrow(request,field=images))
+  if count>ideogram46_max_images() {return result.err("Ideogram 4.6 takes 1 to 4 pictures")}
+  var index:u64=0
+  loop{
+    if index>=count{break}
+    let lower=text.lower_ascii(str.view(array.borrow(struct.borrow(request,field=images),index)))
+    if not (text.ends_with(str.view(lower),".png") or text.ends_with(str.view(lower),".jpg") or
+        text.ends_with(str.view(lower),".jpeg") or text.ends_with(str.view(lower),".webp")){
+      return result.err("Ideogram 4.6 reads PNG, JPEG or WebP pictures")
+    }
+    index=index+1
+  }
+  // 16-pixel steps are the model's rule; its other limits (sides 256-8192, area, aspect) are checked by the
+  // model itself with its own messages.
+  let keep_size:bool=edit and request.width==0 and request.height==0
+  if not keep_size and (request.width==0 or request.height==0 or request.width%16!=0 or request.height%16!=0) {
+    return result.err("Ideogram 4.6 width and height must be multiples of 16")
+  }
+  if not path.is_absolute(struct.borrow(request,field=output)) or
+      text.lower_ascii(path.extension(struct.borrow(request,field=output)))!=".png" {
+    return result.err("Ideogram 4.6 output must be an absolute PNG path")
+  }
+  result.ok(())
+}
+pub fn copy_ideogram46(request:ref<Ideogram46Request>) -> Ideogram46Request effects {alloc} {
+  var images:array<string> = []
+  var index:u64=0
+  loop{
+    if index>=array.len(struct.borrow(request,field=images)){break}
+    array.push(images,string.copy(str.view(array.borrow(struct.borrow(request,field=images),index))))
+    index=index+1
+  }
+  Ideogram46Request {prompt:string.copy(struct.borrow(request,field=prompt)),
+    output:string.copy(struct.borrow(request,field=output)),images:images,width:request.width,height:request.height,
+    seed:request.seed,snapback:request.snapback}
+}
+pub fn encode_ideogram46(request:ref<Ideogram46Request>) -> result<string,string> effects {alloc} {
+  let _=try validate_ideogram46(request)
+  var file:Ideogram46File=Ideogram46File {schema:string.copy(ideogram46_schema()),request:copy_ideogram46(request)}
+  match Ideogram46File_encode(file) {ok(value)=>result.ok(value),err(_)=>result.err("Ideogram 4.6 parameter encoding failed"),}
+}
+pub fn is_ideogram46(source:str) -> bool effects {alloc} {
+  var doc:json.Document=match json.parse(source) {ok(value)=>value,err(_)=>{return false},}
+  match string_field(doc,"schema") {ok(value)=>value==ideogram46_schema(),err(_)=>false,}
+}
+pub fn decode_ideogram46(source:str) -> result<Ideogram46Request,string> effects {alloc} {
+  var file:Ideogram46File=match Ideogram46File_decode(source) {ok(value)=>value,
+    err(_)=>{return result.err("Ideogram 4.6 parameters do not match the saved format")},}
+  if file.schema!=ideogram46_schema() {return result.err("Unsupported Ideogram 4.6 parameter file")}
+  let _=try validate_ideogram46(struct.borrow(file,field=request))
+  result.ok(struct.replace(file,ideogram46_defaults(),field=request))
 }
 
 pub fn moss_schema() -> str effects {} { "mm-air.moss-image.parameters.v1" }
@@ -1428,6 +1506,7 @@ fn result_model(schema:str,model:str,index:str)->string effects{alloc}{
   if schema==fibo_schema(){return string.copy(if model==fibo_edit_name(){"Fibo 2.0 Edit Turbo"}else{"Fibo 2.0"})}
   if schema==h3image_schema(){return string.copy("MiniMax H3-Image")}
   if schema==ph3image_schema(){return string.copy("P-H3-Image")}
+  if schema==ideogram46_schema(){return string.copy("Ideogram 4.6")}
   if schema==moss_schema(){return text.concat("MOSS-Image · ",model)}
   if schema=="mm-air.flux1-dev.parameters.v1"{return string.copy("FLUX.1 Dev")}
   string.copy(schema)

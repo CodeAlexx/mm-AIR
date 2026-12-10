@@ -1,0 +1,113 @@
+// Ideogram 4.6 dev (fp8) for MM-Air: text to image (Generate) and edit with 1 to 4 reference pictures
+// (Image Edit). The model runs in this process through AIR's models/ideogram46 generate.run (the same code
+// as the ideogram46 command): the Qwen3-VL text encoder is read once and closed, then the FP8 trunk is
+// Resident for the 12 steps, then the VAE. This module only resolves the folder, builds the request and
+// reports the result.
+//
+// The folder comes from the runtime configuration (environment or runtime.json) and falls back to
+// ~/models: MM_AIR_IDEOGRAM46_ROOT (the Ideogram-4.6-dev-fp8 download).
+module app.mm_air.ideogram46
+import std.channel as channel
+import std.files as files
+import std.path as path
+import std.system as system
+import std.text as text
+import ".air/deps/ideogram46/generate.ai" as ideogram_generate
+import "generate.ai" as generation
+import "parameters.ai" as parameters
+import "runtime_config.ai" as runtime_config
+
+pub type Ideogram46Job = struct {request:parameters.Ideogram46Request,progress:channel.Ticket}
+
+fn present(file:str)->bool effects{fs.meta}{
+  match files.exists(file){ok(found)=>found,err(_)=>false,}
+}
+
+fn number(value:u64)->string effects{alloc}{string.from_int(cast.sat(value))}
+
+pub fn model_root()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
+  match try runtime_config.value("MM_AIR_IDEOGRAM46_ROOT"){
+    some(value)=>{if text.trim(str.view(value))!=""{return result.ok(value)}},
+    none=>{},
+  }
+  result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/Ideogram-4.6-dev-fp8"),none=>string.new(),})
+}
+
+// Empty when every file the model needs is on this computer; else one short sentence.
+pub fn missing()->string effects{alloc,env,fs.read,fs.meta}{
+  let root=match model_root(){ok(value)=>value,err(message)=>{return message},}
+  var needed:array<str> = ["transformer/config.json","transformer/diffusion_pytorch_model.safetensors.index.json",
+    "text_encoder/config.json","text_encoder/model.safetensors.index.json","tokenizer/tokenizer.json",
+    "vae/config.json","vae/diffusion_pytorch_model.safetensors"]
+  var index:u64=0
+  loop{
+    if index>=array.len(needed){break}
+    if not present(str.view(path.join(str.view(root),array.get(needed,index)))){
+      return string.copy("Ideogram 4.6 is not installed on this computer (set MM_AIR_IDEOGRAM46_ROOT to the Ideogram-4.6-dev-fp8 folder)")
+    }
+    index=index+1
+  }
+  string.new()
+}
+
+fn failure(output:str,message:str)->generation.Outcome effects{alloc}{
+  generation.outcome(false,output,message)
+}
+
+pub fn run(job:Ideogram46Job own)->generation.Outcome
+    effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{
+  var owned=job
+  var ticket=ref.swap(struct.borrow(owned,field=progress),generation.no_progress())
+  var connection=match channel.connect(ticket,time.monotonic_ns()+30000000000){
+    ok(value)=>value,
+    err(_)=>{return failure(str.view(struct.borrow(struct.borrow(owned,field=request),field=output)),
+      "Cannot connect the MM-Air Ideogram 4.6 progress channel")},
+  }
+  var sender:option<channel.Sender> = option.some(connection)
+  var finished=run_inner(struct.borrow(owned,field=request),sender)
+  generation.finish_progress(sender,finished)
+  finished
+}
+
+fn run_inner(request:ref<parameters.Ideogram46Request>,sender:ref<option<channel.Sender>>)->generation.Outcome
+    effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{
+  let started=time.monotonic_ns()
+  let output=string.copy(struct.borrow(request,field=output))
+  match parameters.validate_ideogram46(request){
+    err(message)=>{return failure(str.view(output),message)},ok(_)=>{},
+  }
+  let edit=parameters.ideogram46_is_edit(request)
+  let absent=missing()
+  if str.len(str.view(absent))>0{return failure(str.view(output),str.view(absent))}
+  let root=match model_root(){ok(value)=>value,err(message)=>{return failure(str.view(output),message)},}
+  let scratch=path.join(system.temp_directory(),"mm-air-ideogram46")
+  match files.mkdirs(str.view(scratch)){ok(_)=>{},err(_)=>{return failure(str.view(output),"Cannot create the Ideogram 4.6 scratch folder")},}
+  let _made=files.mkdirs(str.view(path.dirname(str.view(output))))
+
+  // The model's own request (V4_6_TURBO_12: 12 steps, no guidance, no negative prompt). width and height 0
+  // (edit) return Picture 1's size; the model works that out.
+  var form=ideogram_generate.request(str.view(root),str.view(struct.borrow(request,field=prompt)),request.width,
+    request.height,request.seed,str.view(output))
+  let _=ref.swap(struct.borrow(form,field=work_dir),string.copy(str.view(scratch)))
+  struct.set(form,request.snapback,field=snapback)
+  var image_index:u64=0
+  loop{
+    if image_index>=array.len(struct.borrow(request,field=images)){break}
+    array.push(struct.borrow(form,field=references),string.copy(str.view(array.borrow(struct.borrow(request,field=images),image_index))))
+    image_index=image_index+1
+  }
+  match ideogram_generate.check(form){
+    ok(_)=>{},
+    err(message)=>{return failure(str.view(output),message)},
+  }
+  generation.report(sender,if edit{"Generating the edit (12 steps)"}else{"Generating the picture (12 steps)"})
+  match ideogram_generate.run(form){
+    ok(_)=>{
+      let seconds=number((time.monotonic_ns()-started)/1000000000)
+      let done=text.concat("Ideogram 4.6 ",text.concat(if edit{"edit"}else{"picture"},
+        text.concat(" completed in ",text.concat(str.view(seconds)," s"))))
+      generation.outcome(true,str.view(output),str.view(done))
+    },
+    err(message)=>failure(str.view(output),message),
+  }
+}

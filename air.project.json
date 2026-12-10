@@ -309,6 +309,7 @@
     "flux1": {"path": "../AIR/models/flux1", "version": ">=0.1.0"},
     "moss_image": {"path": "../AIR/models/moss_image", "version": ">=0.1.0"},
     "fibo2": {"path": "../AIR/models/fibo2", "version": ">=0.1.0"},
+    "ideogram46": {"path": "../AIR/models/ideogram46", "version": ">=0.1.0"},
     "prompt": {
       "path": "../AIR/toolkits/prompt",
       "version": ">=0.1.0"

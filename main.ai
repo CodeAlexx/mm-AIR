@@ -63,6 +63,7 @@ import "self_refine_ui.ai" as self_refine_ui
 import "charsheet_ui.ai" as charsheet_ui
 import "charsheet_job.ai" as charsheet_job
 import "ph3image.ai" as ph3image
+import "ideogram46.ai" as ideogram46
 import "movie_project.ai" as movie
 import ".air/deps/prompt/types.ai" as prompt_types
 import ".air/deps/prompt/swap_prompts.ai" as swap_prompts
@@ -416,8 +417,8 @@ fn show_path_gallery(session:ref<desk.Session>,safe:ref<safe_mode.State>,id:str,
 }
 
 // Most pictures one Image Edit run takes: 10 for Qwen and Fibo, 16 for MiniMax H3-Image, 8 for P-H3-Image.
-// Pictures an Image Edit model takes: P-H3 8, H3-Image 16, Fibo Edit 5 (its own limit), Qwen 10.
-fn edit_limit(fibo:bool,wide:bool,ph3:bool)->u64 effects{}{if ph3{8}else if wide{16}else if fibo{parameters.fibo_max_images()}else{10}}
+// Pictures an Image Edit model takes: P-H3 8, H3-Image 16, Fibo Edit 5 (its own limit), Ideogram 4.6 4, Qwen 10.
+fn edit_limit(fibo:bool,wide:bool,ph3:bool,ideo:bool)->u64 effects{}{if ideo{parameters.ideogram46_max_images()}else if ph3{8}else if wide{16}else if fibo{parameters.fibo_max_images()}else{10}}
 
 // MiniMax H3-Image prompt expander choices, in list order (Generate lists the first three).
 fn expander_name(index:u64)->string effects{alloc}{
@@ -786,7 +787,7 @@ fn show_qwen_turbo(session:ref<desk.Session>,turbo:bool)->unit effects{alloc,net
 }
 
 // Image Edit shows only the picked model's own options.
-fn show_edit_model(session:ref<desk.Session>,fibo:bool,fibo_int8:bool,is_h3i:bool,ph3:bool)->unit effects{alloc,net,time}{
+fn show_edit_model(session:ref<desk.Session>,fibo:bool,fibo_int8:bool,is_h3i:bool,ph3:bool,ideo:bool)->unit effects{alloc,net,time}{
   var qwen_only:array<string> = ["qwen_edit_turbo","qwen_edit_enhance","qwen_edit_swap_label",
     "qwen_edit_swap","qwen_edit_swap_strength_row","qwen_edit_resolution","qwen_edit_resolution_label",
     "qwen_edit_scheduler","qwen_edit_scheduler_label","qwen_edit_sampler","qwen_edit_sampler_label",
@@ -794,9 +795,11 @@ fn show_edit_model(session:ref<desk.Session>,fibo:bool,fibo_int8:bool,is_h3i:boo
     "qwen_edit_steps","qwen_edit_steps_label"]
   var index:u64=0
   loop{if index>=array.len(qwen_only){break}
-    let _=desk.set_bool(session,array.borrow(qwen_only,index),"visible",not (fibo or is_h3i or ph3))
+    let _=desk.set_bool(session,array.borrow(qwen_only,index),"visible",not (fibo or is_h3i or ph3 or ideo))
     index=index+1}
-  let _=desk.set_bool(session,"qwen_edit_match_source","visible",fibo or is_h3i)
+  let _=desk.set_bool(session,"qwen_edit_match_source","visible",fibo or is_h3i or ideo)
+  // Ideogram 4.6: snapback; the size is "Keep the first image's size" or Width and Height.
+  let _=desk.set_bool(session,"qwen_edit_ideogram_snapback","visible",ideo)
   // P-H3-Image: a size list and the prompt upsampler; Width and Height are the size of its "Custom" entry.
   var ph3_only:array<string> = ["qwen_edit_ph3image_size_label","qwen_edit_ph3image_size","qwen_edit_ph3image_upsample"]
   index=0
@@ -822,8 +825,8 @@ fn show_edit_model(session:ref<desk.Session>,fibo:bool,fibo_int8:bool,is_h3i:boo
     index=index+1}
   let _=desk.set_bool(session,"qwen_edit_lora_library","visible",false)
   let _=desk.set_text(session,"qwen_edit_choose_source",
-    if ph3{"＋ Add PNG / JPEG / WebP · up to 8"}else if is_h3i{"＋ Add PNG / JPEG / WebP · up to 16"}else if fibo{"＋ Add PNG / JPEG / WebP · up to 5"}else{"＋ Add PNG / JPEG / WebP · up to 10"})
-  let _=desk.set_text(session,"qwen_edit_chip",if ph3{"P-H3-IMAGE"}else if is_h3i{"MINIMAX H3-IMAGE"}else if fibo_int8{"FIBO 2.0 EDIT TURBO INT8"}else if fibo{"FIBO 2.0 EDIT TURBO"}else{"QWEN-IMAGE-2.1"})
+    if ideo{"＋ Add PNG / JPEG / WebP · up to 4"}else if ph3{"＋ Add PNG / JPEG / WebP · up to 8"}else if is_h3i{"＋ Add PNG / JPEG / WebP · up to 16"}else if fibo{"＋ Add PNG / JPEG / WebP · up to 5"}else{"＋ Add PNG / JPEG / WebP · up to 10"})
+  let _=desk.set_text(session,"qwen_edit_chip",if ideo{"IDEOGRAM 4.6"}else if ph3{"P-H3-IMAGE"}else if is_h3i{"MINIMAX H3-IMAGE"}else if fibo_int8{"FIBO 2.0 EDIT TURBO INT8"}else if fibo{"FIBO 2.0 EDIT TURBO"}else{"QWEN-IMAGE-2.1"})
   ()
 }
 
@@ -855,7 +858,13 @@ fn show_edit_lora(session:ref<desk.Session>,entries:ref<array<parameters.LoraEnt
 }
 
 // What the picked Image Edit model needs that is missing on this computer, as one short line.
-fn edit_model_status(session:ref<desk.Session>,fibo:bool,is_h3i:bool,expander:str,ph3:bool,upsample:bool)->unit effects{alloc,env,fs.meta,fs.read,net,time}{
+fn edit_model_status(session:ref<desk.Session>,fibo:bool,is_h3i:bool,expander:str,ph3:bool,upsample:bool,ideo:bool)->unit effects{alloc,env,fs.meta,fs.read,net,time}{
+  if ideo{
+    let absent=ideogram46.missing()
+    let _=desk.set_text(session,"qwen_edit_status",if str.len(str.view(absent))>0{string.copy(str.view(absent))}
+      else{string.copy("Up to 4 pictures · Picture 1 is image 1, the one edited")})
+    return ()
+  }
   if ph3{
     let absent=ph3image.missing(upsample)
     let _=desk.set_text(session,"qwen_edit_status",if str.len(str.view(absent))>0{string.copy(str.view(absent))}
@@ -997,6 +1006,7 @@ fn lora_family(model: u32) -> str effects {} {
   if model == parameters.qwen_image_model_index() { return "qwen21-" }
   if model == parameters.h3image_model_index() { return "h3image-" }
   if model == parameters.ph3image_model_index() { return "ph3image-" }
+  if model == parameters.ideogram46_model_index() { return "ideogram46-" }
   "h3-"
 }
 // MiniMax H3-Image also lists the H3 video LoRAs (they load on it); its own are named h3image-*.
@@ -1132,6 +1142,7 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
   let fibo:bool=model==parameters.fibo_dev_model_index()
   let wide:bool=model==parameters.h3image_model_index()
   let ph3:bool=model==parameters.ph3image_model_index()
+  let ideo:bool=model==parameters.ideogram46_model_index()
   let image_model:bool=parameters.image_model(model)
   let swap:bool=not image_model and character_swap.is_swap(swap_mode)
   let _ = desk.set_bool(session, "gen_model_group", "visible", wanted == "" or
@@ -1180,7 +1191,7 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
   let _=desk.set_bool(session,"gen_h3image_size","visible",wide)
   let _=desk.set_bool(session,"gen_ph3image_size","visible",ph3)
   let _=desk.set_bool(session,"gen_duration_row","visible",not image_model)
-  let sixteen:bool=krea or moss or fibo or wide
+  let sixteen:bool=krea or moss or fibo or wide or ideo
   let _=desk.set_number(session,"gen_width_adjustment","lower",if sixteen{16.0}else{32.0})
   let _=desk.set_number(session,"gen_height_adjustment","lower",if sixteen{16.0}else{32.0})
   let _=desk.set_number(session,"gen_width_adjustment","step-increment",if sixteen{16.0}else{32.0})
@@ -1232,6 +1243,7 @@ fn model_widgets(session: ref<desk.Session>, model:u32, sheet_mode: u32,
   let fibo:bool=model==parameters.fibo_dev_model_index()
   let wide:bool=model==parameters.h3image_model_index()
   let ph3:bool=model==parameters.ph3image_model_index()
+  let ideo:bool=model==parameters.ideogram46_model_index()
   let image_model:bool=parameters.image_model(model)
   let swap: bool = not image_model and character_swap.is_swap(swap_mode)
   let masked: bool = not image_model and character_swap.is_masked(swap_mode)
@@ -1246,10 +1258,10 @@ fn model_widgets(session: ref<desk.Session>, model:u32, sheet_mode: u32,
   let sheet: bool = character_sheet.valid(sheet_mode)
   let _ = desk.set_bool(session,"gen_pi_h3_controls","visible",pi_h3_available(model,sheet_mode,swap_mode))
   let _ = desk.set_bool(session,"gen_text_key_controls","visible",pi_h3_available(model,sheet_mode,swap_mode))
-  let _ = desk.set_text(session,"generate_action",if ph3 {"Generate P-H3-Image PNG"} else if wide {"Generate H3-Image PNG"} else if fibo {"Generate Fibo PNG"} else if moss {"Generate MOSS PNG"} else if qwen_image {"Generate Qwen PNG"} else if krea {"Generate Krea PNG"} else if sheet {"Generate H3 Character Sheet"} else if masked {"Generate Masked H3 Swap"} else if swap {"Generate H3 Character Swap"} else {"Generate H3 MP4"})
+  let _ = desk.set_text(session,"generate_action",if ideo {"Generate Ideogram"} else if ph3 {"Generate P-H3-Image PNG"} else if wide {"Generate H3-Image PNG"} else if fibo {"Generate Fibo PNG"} else if moss {"Generate MOSS PNG"} else if qwen_image {"Generate Qwen PNG"} else if krea {"Generate Krea PNG"} else if sheet {"Generate H3 Character Sheet"} else if masked {"Generate Masked H3 Swap"} else if swap {"Generate H3 Character Swap"} else {"Generate H3 MP4"})
   let _ = desk.set_text(session,"gen_media_badge",if image_model {"Image"} else if sheet {"Sheet"} else if masked {"Masked"} else if swap {"Swap"} else {"Video"})
-  let _ = desk.set_text(session,"gen_stage_badge",if ph3 {"PH3"} else if wide {"H3I"} else if fibo {"FIBO"} else if moss {"MOSS"} else if qwen_image {"Q21"} else if krea {"K2"} else {"H3"})
-  let _ = desk.set_text(session,"gen_stage_model",if ph3 {"P-H3-Image"} else if wide {"MiniMax H3-Image"} else if fibo {"Fibo 2.0"} else if moss {parameters.moss_label(model)} else if qwen_image {"Qwen-Image-2.1"} else if krea {"Krea 2 Turbo"} else {"MiniMax H3"})
+  let _ = desk.set_text(session,"gen_stage_badge",if ideo {"I46"} else if ph3 {"PH3"} else if wide {"H3I"} else if fibo {"FIBO"} else if moss {"MOSS"} else if qwen_image {"Q21"} else if krea {"K2"} else {"H3"})
+  let _ = desk.set_text(session,"gen_stage_model",if ideo {"Ideogram 4.6"} else if ph3 {"P-H3-Image"} else if wide {"MiniMax H3-Image"} else if fibo {"Fibo 2.0"} else if moss {parameters.moss_label(model)} else if qwen_image {"Qwen-Image-2.1"} else if krea {"Krea 2 Turbo"} else {"MiniMax H3"})
   let _ = desk.set_text(session,"gen_fps_badge",if image_model {"PNG"} else {"24 FPS"})
   let _ = desk.set_text(session,"gen_prompt_label",if swap {"Built Prompt · editable before Generate"} else {"Prompt"})
 }
@@ -2272,6 +2284,9 @@ pub fn main(args: view<str>) -> i32
   var qwen_edit_ph3_size:u64=0
   var qwen_edit_ph3_upsample:bool=true
   var generate_ph3_upsample:bool=true
+  // true: Image Edit runs Ideogram 4.6 (model list entry 5); never true together with the ones above.
+  var qwen_edit_ideogram:bool=false
+  var qwen_edit_ideogram_snapback:bool=false
   var qwen_edit_expander:string=string.copy("off")
   var qwen_edit_lora:array<parameters.LoraEntry>=[]
   var generate_expander:string=string.copy("off")
@@ -2490,10 +2505,10 @@ pub fn main(args: view<str>) -> i32
         h3up_tier=remembered_h3up.tier
         h3up_chain=remembered_h3up.chain
         show_h3up(session,remembered_h3up)
-        show_edit_model(session,qwen_edit_fibo,qwen_edit_fibo_int8,qwen_edit_h3image,qwen_edit_ph3image)
-        edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
-        show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
-        update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+        show_edit_model(session,qwen_edit_fibo,qwen_edit_fibo_int8,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram)
+        edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ideogram) and qwen_edit_match_source)
+        show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+        update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
         select_mode(session, "generate")
         let _=desk.set_number(session,"gen_profile","selected",cast.float(profile_index))
         source_widgets(session, task_index)
@@ -2565,7 +2580,7 @@ pub fn main(args: view<str>) -> i32
                 }else{
                   // The Klein edit ran at its first picture's own size: the same size in the
                   // selected edit model (its keep-size choice, Picture 1 size, or that size typed in).
-                  if qwen_edit_fibo or qwen_edit_h3image{
+                  if qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ideogram{
                     qwen_edit_match_source=true
                     let _=desk.set_bool(session,"qwen_edit_match_source","active",true)
                   }else if qwen_edit_ph3image{
@@ -2588,9 +2603,9 @@ pub fn main(args: view<str>) -> i32
                     }
                     let _=files.remove(str.view(work))
                   }
-                  edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
+                  edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ideogram) and qwen_edit_match_source)
                 }
-                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
                 select_mode(session,"image_edit")
               }else{
                 match klein_seed{some(value)=>{
@@ -2663,6 +2678,7 @@ pub fn main(args: view<str>) -> i32
                     qwen_edit_fibo_int8=false
                     qwen_edit_h3image=false
                     qwen_edit_ph3image=false
+                    qwen_edit_ideogram=false
                     qwen_edit_selected=0
                     qwen_edit_enhance=request.enhance
                     let _=desk.set_bool(session,"qwen_edit_enhance","active",qwen_edit_enhance)
@@ -2693,12 +2709,12 @@ pub fn main(args: view<str>) -> i32
                       swap_face=if array.len(qwen_edit_references)>1{string.copy(str.view(array.borrow(qwen_edit_references,1)))}else{string.new()}
                       show_swap_slots(session,safe,true,str.view(swap_target),str.view(swap_face))
                     }else{show_swap_slots(session,safe,false,"","")}
-                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
                     let _=desk.set_number(session,"qwen_edit_model","selected",0.0)
-                    show_edit_model(session,false,false,false,false)
-                    edit_model_status(session,false,false,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample)
+                    show_edit_model(session,false,false,false,false,false)
+                    edit_model_status(session,false,false,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample,false)
                     edit_size_state(session,(false or false) and qwen_edit_match_source)
-                    show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+                    show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
                     select_mode(session,"image_edit")
                     let _=desk.set_text(session,"status","Qwen Image Edit parameters restored")
                   }else{
@@ -2743,7 +2759,7 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_number(session,"qwen_image_scheduler","selected",
                       cast.float(qwen_image_scheduler))
                     show_qwen_turbo(session,qwen_turbo)
-                    show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+                    show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
                     let _=show_seed_text(session,string.from_int(seed))
                     show_qwen_recipe(session,qwen_image_scheduler,qwen_image_sampler)
                     let _=desk.set_text(session,"gen_prompt_buffer",str.view(prompt))
@@ -2764,6 +2780,89 @@ pub fn main(args: view<str>) -> i32
                     geometry_widgets(session,width,height,seconds,false,true)
                     select_mode(session,"generate")
                     let _=desk.set_text(session,"status","Qwen Generate parameters restored")
+                  }
+                },
+                err(message)=>{let _=desk.set_text(session,"status",message)},
+              }
+              pending_parameters=string.new()
+              continue
+            }
+            if parameters.is_ideogram46(pending_parameters){
+              match parameters.decode_ideogram46(pending_parameters){
+                ok(restored)=>{
+                  var request=restored
+                  if parameters.ideogram46_is_edit(request){
+                    qwen_edit_prompt=string.copy(struct.borrow(request,field=prompt))
+                    let _=desk.set_text(session,"qwen_edit_prompt_buffer",str.view(qwen_edit_prompt))
+                    qwen_edit_references=copy_paths(struct.borrow(request,field=images))
+                    qwen_edit_source=string.copy(str.view(array.borrow(qwen_edit_references,0)))
+                    qwen_edit_selected=0
+                    qwen_edit_match_source=request.width==0
+                    let _=desk.set_bool(session,"qwen_edit_match_source","active",qwen_edit_match_source)
+                    if request.width!=0{
+                      qwen_edit_width=request.width
+                      qwen_edit_height=request.height
+                      let _=desk.set_number(session,"qwen_edit_width","value",cast.float(qwen_edit_width))
+                      let _=desk.set_number(session,"qwen_edit_height","value",cast.float(qwen_edit_height))
+                    }
+                    qwen_edit_ideogram_snapback=request.snapback
+                    let _=desk.set_bool(session,"qwen_edit_ideogram_snapback","active",qwen_edit_ideogram_snapback)
+                    qwen_edit_seed=request.seed
+                    let restored_seed:i64=cast.sat(request.seed)
+                    let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(restored_seed)))
+                    qwen_edit_fibo=false
+                    qwen_edit_fibo_int8=false
+                    qwen_edit_h3image=false
+                    qwen_edit_ph3image=false
+                    qwen_edit_ideogram=true
+                    let _=desk.set_number(session,"qwen_edit_model","selected",5.0)
+                    show_edit_model(session,false,false,false,false,true)
+                    edit_model_status(session,false,false,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample,true)
+                    edit_size_state(session,qwen_edit_match_source)
+                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(false,false,false,true))
+                    qwen_swap=0
+                    let _=desk.set_number(session,"qwen_edit_swap","selected",0.0)
+                    show_swap_slots(session,safe,false,"","")
+                    select_mode(session,"image_edit")
+                    let _=desk.set_text(session,"status","Ideogram 4.6 edit settings restored")
+                  }else{
+                    if not parameters.image_model(model_index){
+                      saved_h3_width=width
+                      saved_h3_height=height
+                      saved_h3_seconds=seconds
+                      saved_h3_resolution=resolution_index
+                      saved_h3_output=string.copy(output_media)
+                    }
+                    model_index=parameters.ideogram46_model_index()
+                    generate_loras=[]
+                    selected_lora=18446744073709551615
+                    show_loras(session,generate_loras,selected_lora)
+                    show_lora_choice(session,model_index,generate_loras)
+                    lora_editor(session,generate_loras,selected_lora)
+                    lora_family_now = string.copy(lora_family(model_index))
+                    prompt=string.copy(struct.borrow(request,field=prompt))
+                    seed=cast.sat(request.seed)
+                    seed_valid=true
+                    width=request.width
+                    height=request.height
+                    saved_image_width=width
+                    saved_image_height=height
+                    output_media=string.copy(struct.borrow(request,field=output))
+                    saved_image_output=string.copy(output_media)
+                    resolution_index=h3.resolution_custom()
+                    character_sheet_mode=character_sheet.off()
+                    let _=desk.set_number(session,"gen_character_sheet_mode","selected",0.0)
+                    generation_mode=character_swap.standard()
+                    let _=desk.set_number(session,"gen_mode","selected",0.0)
+                    let _=desk.set_number(session,"gen_model","selected",cast.float(model_index))
+                    let _=desk.set_number(session,"gen_width","value",cast.float(width))
+                    let _=desk.set_number(session,"gen_height","value",cast.float(height))
+                    let _=show_seed_text(session,string.from_int(seed))
+                    let _=desk.set_text(session,"gen_prompt_buffer",prompt)
+                    model_widgets(session,model_index,character_sheet_mode,generation_mode)
+                    geometry_widgets(session,width,height,seconds,false,true)
+                    select_mode(session,"generate")
+                    let _=desk.set_text(session,"status","Ideogram 4.6 settings restored")
                   }
                 },
                 err(message)=>{let _=desk.set_text(session,"status",message)},
@@ -2799,11 +2898,12 @@ pub fn main(args: view<str>) -> i32
                     qwen_edit_fibo_int8=false
                     qwen_edit_h3image=false
                     qwen_edit_ph3image=true
+                    qwen_edit_ideogram=false
                     let _=desk.set_number(session,"qwen_edit_model","selected",3.0)
-                    show_edit_model(session,false,false,false,true)
-                    edit_model_status(session,false,false,str.view(qwen_edit_expander),true,qwen_edit_ph3_upsample)
+                    show_edit_model(session,false,false,false,true,false)
+                    edit_model_status(session,false,false,str.view(qwen_edit_expander),true,qwen_edit_ph3_upsample,false)
                     edit_size_state(session,(false or false) and qwen_edit_match_source)
-                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(false,false,true))
+                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(false,false,true,false))
                     qwen_swap=0
                     let _=desk.set_number(session,"qwen_edit_swap","selected",0.0)
                     show_swap_slots(session,safe,false,"","")
@@ -2882,17 +2982,18 @@ pub fn main(args: view<str>) -> i32
                     qwen_edit_fibo_int8=false
                     qwen_edit_h3image=true
                     qwen_edit_ph3image=false
+                    qwen_edit_ideogram=false
                     qwen_edit_expander=string.copy(struct.borrow(request,field=expander))
                     parameters.h3image_copy_recipe(request,qwen_edit_recipe)
                     recipe_show(session,"qwen_edit_h3image",qwen_edit_recipe)
                     let _=desk.set_number(session,"qwen_edit_expander","selected",cast.float(expander_index(str.view(qwen_edit_expander))))
                     qwen_edit_lora=parameters.clone_loras(struct.borrow(request,field=loras))
                     let _=desk.set_number(session,"qwen_edit_model","selected",2.0)
-                    show_edit_model(session,false,false,true,false)
-                    edit_model_status(session,false,true,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample)
+                    show_edit_model(session,false,false,true,false,false)
+                    edit_model_status(session,false,true,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample,false)
                     edit_size_state(session,(false or true) and qwen_edit_match_source)
                     show_edit_lora(session,qwen_edit_lora)
-                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(false,true,false))
+                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(false,true,false,false))
                     qwen_swap=0
                     let _=desk.set_number(session,"qwen_edit_swap","selected",0.0)
                     show_swap_slots(session,safe,false,"","")
@@ -2979,11 +3080,12 @@ pub fn main(args: view<str>) -> i32
                     qwen_edit_fibo_int8=parameters.fibo_is_int8(request)
                     qwen_edit_h3image=false
                     qwen_edit_ph3image=false
+                    qwen_edit_ideogram=false
                     let _=desk.set_number(session,"qwen_edit_model","selected",if qwen_edit_fibo_int8{4.0}else{1.0})
-                    show_edit_model(session,true,qwen_edit_fibo_int8,false,false)
-                    edit_model_status(session,true,false,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample)
+                    show_edit_model(session,true,qwen_edit_fibo_int8,false,false,false)
+                    edit_model_status(session,true,false,str.view(qwen_edit_expander),false,qwen_edit_ph3_upsample,false)
                     edit_size_state(session,(true or false) and qwen_edit_match_source)
-                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+                    update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
                     qwen_swap=0
                     let _=desk.set_number(session,"qwen_edit_swap","selected",0.0)
                     show_swap_slots(session,safe,false,"","")
@@ -3607,7 +3709,8 @@ pub fn main(args: view<str>) -> i32
                       struct.borrow(completed,field=output))
                     let _=desk.set_bool(session,"qwen_edit_result_empty","visible",false)
                     let _=desk.set_text(session,"qwen_edit_status",
-                      if qwen_edit_ph3image{"P-H3-Image edit completed · PNG saved and displayed"}
+                      if qwen_edit_ideogram{"Ideogram 4.6 edit completed · PNG saved and displayed"}
+                      else if qwen_edit_ph3image{"P-H3-Image edit completed · PNG saved and displayed"}
                       else if qwen_edit_h3image{"MiniMax H3-Image edit completed · PNG saved and displayed"}
                       else if qwen_edit_fibo{"Fibo 2.0 edit completed · PNG saved and displayed"}
                       else{"Qwen Image Edit completed · PNG saved and displayed"})
@@ -4680,7 +4783,7 @@ pub fn main(args: view<str>) -> i32
                 var rejected:bool=false
                 loop{
                   if chosen_index>=array.len(chosen) or
-                     array.len(qwen_edit_references)>=edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image){break}
+                     array.len(qwen_edit_references)>=edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram){break}
                   let candidate=array.borrow(chosen,chosen_index)
                   match media.inspect(str.view(candidate),8589934592){
                     err(_)=>{rejected=true},
@@ -4696,10 +4799,11 @@ pub fn main(args: view<str>) -> i32
                 if array.len(qwen_edit_references)!=0{
                   qwen_edit_source=string.copy(str.view(array.borrow(qwen_edit_references,0)))
                 }
-                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
                 let count_i64:i64=cast.sat(array.len(qwen_edit_references))
                 var source_status=string.copy(
-                  if qwen_edit_ph3image{"Only valid PNG, JPEG, or WebP images were added · maximum 8"}
+                  if qwen_edit_ideogram{"Only valid PNG, JPEG, or WebP images were added · maximum 4"}
+                  else if qwen_edit_ph3image{"Only valid PNG, JPEG, or WebP images were added · maximum 8"}
                   else if qwen_edit_h3image{"Only valid PNG, JPEG, or WebP images were added · maximum 16"}
                   else{"Only valid PNG, JPEG, or WebP images were added · maximum 10"})
                 if not rejected{source_status=text.concat(
@@ -5432,22 +5536,22 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="qwen_edit_sampler"{
               qwen_image_sampler=parameters.qwen_sampler_code(cast.sat(desk.number(event,"value")))
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               continue
             }
             if id=="qwen_edit_schedule" or id=="qwen_image_schedule"{
               qwen_image_schedule=cast.sat(desk.number(event,"value"))
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               continue
             }
             if id=="qwen_edit_eta" or id=="qwen_image_eta"{
               qwen_image_eta=desk.number(event,"value")
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               continue
             }
             if id=="qwen_edit_bongmath" or id=="qwen_image_bongmath"{
               qwen_image_bongmath=desk.boolean(event,"value")
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               continue
             }
             if id=="qwen_edit_steps"{
@@ -5832,6 +5936,10 @@ pub fn main(args: view<str>) -> i32
                 let absent=ph3image.missing(generate_ph3_upsample)
                 if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
               }
+              if model_index==parameters.ideogram46_model_index(){
+                let absent=ideogram46.missing()
+                if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
+              }
               if current_image_model {
                 if not previous_image_model {
                   saved_h3_width = width
@@ -6048,7 +6156,7 @@ pub fn main(args: view<str>) -> i32
                   err(message)=>{io.ewrite(text.concat("Turbo preference: ",text.concat(message,"\n")))}}}
               qwen_turbo=chosen
               show_qwen_turbo(session,qwen_turbo)
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               qwen_image_steps=qwen_turbo_steps(session,
                 qwen_effective_scheduler(qwen_turbo,qwen_image_scheduler),qwen_image_steps)
               continue
@@ -6073,7 +6181,7 @@ pub fn main(args: view<str>) -> i32
               }else{
                 show_swap_slots(session,safe,false,"","")
                 let _=desk.set_text(session,"qwen_edit_source_empty","SOURCE IMAGE")
-                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+                update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
               }
               if qwen_swap>0{
                 // The swap files were trained on the base model with their own instruction:
@@ -6104,18 +6212,19 @@ pub fn main(args: view<str>) -> i32
               qwen_edit_fibo=picked_model==1.0 or qwen_edit_fibo_int8
               qwen_edit_h3image=picked_model==2.0
               qwen_edit_ph3image=picked_model==3.0
-              show_edit_model(session,qwen_edit_fibo,qwen_edit_fibo_int8,qwen_edit_h3image,qwen_edit_ph3image)
-              edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
-              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+              qwen_edit_ideogram=picked_model==5.0
+              show_edit_model(session,qwen_edit_fibo,qwen_edit_fibo_int8,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram)
+              edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ideogram) and qwen_edit_match_source)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
               if qwen_edit_h3image{show_edit_lora(session,qwen_edit_lora)
                 show_lora_library_into(session,"qwen_edit_lora_library",parameters.h3image_model_index())}
-              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample)
+              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample,qwen_edit_ideogram)
               continue
             }
             if id=="qwen_edit_expander"{
               qwen_edit_expander=expander_name(cast.sat(desk.number(event,"value")))
-              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample)
+              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample,qwen_edit_ideogram)
               continue
             }
             if id=="gen_h3image_size"{
@@ -6155,9 +6264,13 @@ pub fn main(args: view<str>) -> i32
               if choice<=parameters.ph3image_edit_size_count()+1{qwen_edit_ph3_size=choice}
               continue
             }
+            if id=="qwen_edit_ideogram_snapback"{
+              qwen_edit_ideogram_snapback=desk.boolean(event,"value")
+              continue
+            }
             if id=="qwen_edit_ph3image_upsample"{
               qwen_edit_ph3_upsample=desk.boolean(event,"value")
-              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample)
+              edit_model_status(session,qwen_edit_fibo,qwen_edit_h3image,str.view(qwen_edit_expander),qwen_edit_ph3image,qwen_edit_ph3_upsample,qwen_edit_ideogram)
               continue
             }
             if recipe_event(session,"gen_h3image",str.view(id),event,generate_recipe){continue}
@@ -6178,13 +6291,13 @@ pub fn main(args: view<str>) -> i32
             }
             if charsheet_ui.event(qwen_edit_sheet,id,event){
               let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),
-                not (qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image))))
+                not (qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image or qwen_edit_ideogram))))
               if qwen_edit_sheet.enabled and array.len(generations)==0{let _=desk.set_bool(session,"qwen_edit_run","sensitive",true)}
               continue
             }
             if id=="qwen_edit_match_source"{
               qwen_edit_match_source=desk.boolean(event,"value")
-              edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image) and qwen_edit_match_source)
+              edit_size_state(session,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ideogram) and qwen_edit_match_source)
               continue
             }
             if id=="gen_enhance_prompt"{
@@ -6202,7 +6315,7 @@ pub fn main(args: view<str>) -> i32
             }
             if id=="qwen_image_sampler"{
               qwen_image_sampler=parameters.qwen_sampler_code(cast.sat(desk.number(event,"value")))
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               show_qwen_recipe(session,qwen_image_scheduler,qwen_image_sampler)
             }
             if id=="gen_pp_text" or id=="gen_pp_vision" or id=="gen_pp_strength1" or id=="gen_pp_strength2" or
@@ -6406,7 +6519,8 @@ pub fn main(args: view<str>) -> i32
               let folder=if array.len(qwen_edit_references)==0{string.new()}
                 else{path.dirname(str.view(array.borrow(qwen_edit_references,0)))}
               let _=desk.dialog_multiple(session,id,
-                if qwen_edit_ph3image{"Add 1–8 ordered images · PNG, JPEG, or WebP"}
+                if qwen_edit_ideogram{"Add 1–4 ordered images · PNG, JPEG, or WebP"}
+                else if qwen_edit_ph3image{"Add 1–8 ordered images · PNG, JPEG, or WebP"}
                 else if qwen_edit_h3image{"Add 1–16 ordered images · PNG, JPEG, or WebP"}
                 else{"Add 1–10 ordered Qwen Image Edit images · PNG, JPEG, or WebP"},
                 str.view(folder))
@@ -6437,7 +6551,7 @@ pub fn main(args: view<str>) -> i32
               qwen_edit_selected=0
               qwen_edit_source=if array.len(qwen_edit_references)==0{string.new()}
                 else{string.copy(str.view(array.borrow(qwen_edit_references,0)))}
-              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
               continue
             }
             if id=="qwen_edit_clear_sources"{
@@ -6454,9 +6568,10 @@ pub fn main(args: view<str>) -> i32
               qwen_edit_references=array.new()
               qwen_edit_source=string.new()
               qwen_edit_selected=0
-              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image))
+              update_qwen_edit_sources(session,safe,qwen_edit_references,edit_limit(qwen_edit_fibo,qwen_edit_h3image,qwen_edit_ph3image,qwen_edit_ideogram))
               let _=desk.set_text(session,"qwen_edit_status",
-                if qwen_edit_ph3image{"Add 1–8 PNG, JPEG, or WebP pictures to begin"}
+                if qwen_edit_ideogram{"Add 1–4 PNG, JPEG, or WebP pictures to begin"}
+                else if qwen_edit_ph3image{"Add 1–8 PNG, JPEG, or WebP pictures to begin"}
                 else if qwen_edit_h3image{"Add 1–16 PNG, JPEG, or WebP pictures to begin"}
                 else{"Add 1–10 PNG, JPEG, or WebP source images to begin"})
               continue
@@ -6468,7 +6583,7 @@ pub fn main(args: view<str>) -> i32
               }
               // Character sheet: MiniMax H3-Image with the sheet's own prompt and size, then its final size and sharpen.
               if qwen_edit_sheet.enabled{
-                if qwen_edit_fibo or qwen_edit_ph3image{
+                if qwen_edit_fibo or qwen_edit_ph3image or qwen_edit_ideogram{
                   let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image or Qwen-Image-2.1: choose one under Edit model")
                   continue
                 }
@@ -6605,6 +6720,53 @@ pub fn main(args: view<str>) -> i32
                 qwen_edit_seed=cast.wrap(random_seed())
                 let shown_seed:i64=cast.sat(qwen_edit_seed)
                 let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(shown_seed)))
+              }
+              if qwen_edit_ideogram{
+                if qwen_swap>0{
+                  let _=desk.set_text(session,"qwen_edit_status","Face / head / body swap uses Qwen-Image-2.1: pick that model or turn the swap off")
+                  continue
+                }
+                let absent=ideogram46.missing()
+                if str.len(str.view(absent))>0{
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(absent))
+                  continue
+                }
+                var ideo_request=parameters.ideogram46_defaults()
+                let _=ref.swap(struct.borrow(ideo_request,field=prompt),string.copy(str.view(qwen_edit_prompt)))
+                let _=ref.swap(struct.borrow(ideo_request,field=images),copy_paths(qwen_edit_references))
+                struct.set(ideo_request,qwen_edit_ideogram_snapback,field=snapback)
+                struct.set(ideo_request,if qwen_edit_match_source{0}else{qwen_edit_width},field=width)
+                struct.set(ideo_request,if qwen_edit_match_source{0}else{qwen_edit_height},field=height)
+                struct.set(ideo_request,qwen_edit_seed,field=seed)
+                let ideo_folder=path.join(output_directory,"ideogram46/edit")
+                let ideo_stem=text.concat("ideogram46-edit-",string.from_int(time.monotonic_ns()))
+                let ideo_output=match library.unused_output(str.view(ideo_folder),str.view(ideo_stem),".png"){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                let _=ref.swap(struct.borrow(ideo_request,field=output),ideo_output)
+                running_parameters=match parameters.encode_ideogram46(ideo_request){
+                  ok(value)=>value,
+                  err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                    continue},
+                }
+                var ideo_receiver=match channel.open(128,1024){
+                  ok(value)=>value,
+                  err(problem)=>{var held=problem
+                    let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                    continue},
+                }
+                generation_started=time.monotonic_ns()
+                qwen_edit_active=true
+                var ideo_work=ideogram46.Ideogram46Job{request:ideo_request,progress:generation_ticket(ideo_receiver,str.view(generation_session_tag))}
+                array.push(progress_receivers,ideo_receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                array.push(generations,task.spawn(ideo_work,fn=ideogram46.run))
+                let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                let _=desk.set_text(session,"qwen_edit_status","Starting Ideogram 4.6")
+                let _=desk.set_text(session,"gen_run_state","Generating")
+                continue
               }
               if qwen_edit_ph3image{
                 if qwen_swap>0{
@@ -8131,7 +8293,7 @@ pub fn main(args: view<str>) -> i32
               qwen_image_schedule=qwen_image_contract.schedule_default()
               qwen_image_eta=0.5
               qwen_image_bongmath=true
-              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
+              show_qwen_sampling(session,qwen_turbo,(qwen_edit_fibo or qwen_edit_h3image or qwen_edit_ph3image or qwen_edit_ideogram),qwen_image_sampler,qwen_image_schedule,qwen_image_eta,qwen_image_bongmath)
               let _=desk.set_number(session,"qwen_image_resolution","selected",0.0)
               let _=desk.set_number(session,"qwen_image_steps","value",
                 cast.float(qwen_image_steps))
@@ -9147,7 +9309,9 @@ pub fn main(args: view<str>) -> i32
                 let fibo:bool=model_index==parameters.fibo_dev_model_index()
                 let wide:bool=model_index==parameters.h3image_model_index()
                 let ph3:bool=model_index==parameters.ph3image_model_index()
+                let ideo:bool=model_index==parameters.ideogram46_model_index()
                 let folder: str = if id=="queue_take"{"movies/takes"}
+                  else if ideo{"ideogram46/generate"}
                   else if ph3{"ph3image/generate"}
                   else if wide{"h3image/generate"}
                   else if fibo{"fibo2/generate"}
@@ -9157,10 +9321,10 @@ pub fn main(args: view<str>) -> i32
                   else if outpaint_active {"outpaint"}
                   else if masked {"masked-edits"} else {"h3"}
                 let stem: string = text.concat(if id=="queue_take"{"take"}
-                  else if qwen_image or moss or fibo or wide or ph3{"generate"}
+                  else if qwen_image or moss or fibo or wide or ph3 or ideo{"generate"}
                   else if sheet {"character-sheet"} else {folder},
                   text.concat("-",string.from_int(time.monotonic_ns())))
-                let extension: str = if qwen_image or krea or moss or fibo or wide or ph3 or sheet or
+                let extension: str = if qwen_image or krea or moss or fibo or wide or ph3 or ideo or sheet or
                   (id=="edit_run" and not edit_source_video) {".png"} else {".mp4"}
                 // a full path even when no output folder is set (MOSS and Fibo require one)
                 let output_base: string = if str.len(str.view(output_directory)) != 0 and str.starts_with(str.view(output_directory),"/") {
@@ -9183,6 +9347,46 @@ pub fn main(args: view<str>) -> i32
                 }
                 io.write(text.concat(if qwen_image{"mm-air automatic Qwen-Image-2.1 output="} else if krea {"mm-air automatic Krea output="} else if sheet {"mm-air automatic H3 character-sheet source="} else if swap {"mm-air automatic H3 character-swap output="} else {"mm-air automatic H3 output="},
                   text.concat(output_media,"\n")))
+              }
+              if model_index==parameters.ideogram46_model_index(){
+                var request=parameters.ideogram46_defaults()
+                let _=ref.swap(struct.borrow(request,field=prompt),string.copy(prompt))
+                let _=ref.swap(struct.borrow(request,field=output),string.copy(output_media))
+                struct.set(request,width,field=width)
+                struct.set(request,height,field=height)
+                struct.set(request,if seed<0{time.monotonic_ns()}else{cast.wrap(seed)},field=seed)
+                if id=="gen_save_parameters"{
+                  match parameters.encode_ideogram46(request){
+                    ok(value)=>{save_parameter_snapshot(session,output_directory,value)},
+                    err(message)=>{let _=desk.set_text(session,"status",message)},
+                  }
+                  continue
+                }
+                let absent=ideogram46.missing()
+                if str.len(str.view(absent))>0{
+                  generation_status(session,str.view(absent))
+                  continue
+                }
+                running_parameters=match parameters.encode_ideogram46(request){
+                  ok(value)=>value,
+                  err(message)=>{generation_status(session,message)
+                    continue},
+                }
+                var receiver=match channel.open(128,1024){
+                  ok(value)=>value,
+                  err(problem)=>{var held=problem
+                    generation_status(session,channel.message(held))
+                    continue},
+                }
+                var work=ideogram46.Ideogram46Job{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
+                array.push(progress_receivers,receiver)
+                free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                array.push(generations,task.spawn(work,fn=ideogram46.run))
+                let _=desk.set_bool(session,"generate_action","sensitive",false)
+                let _=desk.set_text(session,"gen_run_state","Generating")
+                let _=desk.set_text(session,"gen_batch_status","Running")
+                generation_status(session,"Starting Ideogram 4.6")
+                continue
               }
               if model_index==parameters.ph3image_model_index(){
                 var request=parameters.ph3image_defaults()
