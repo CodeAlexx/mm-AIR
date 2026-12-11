@@ -62,6 +62,7 @@ import "h3image.ai" as h3image
 import "self_refine_ui.ai" as self_refine_ui
 import "charsheet_ui.ai" as charsheet_ui
 import "charsheet_job.ai" as charsheet_job
+import "charsheet_ideogram.ai" as charsheet_ideogram
 import "ph3image.ai" as ph3image
 import "ideogram46.ai" as ideogram46
 import "movie_project.ai" as movie
@@ -6314,7 +6315,9 @@ pub fn main(args: view<str>) -> i32
             }
             if charsheet_ui.event(qwen_edit_sheet,id,event){
               let _=desk.set_text(session,"qwen_edit_cs_size",str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),
-                not (qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image or qwen_edit_ideogram))))
+                if qwen_edit_ideogram{charsheet_ui.ideogram()}
+                else if qwen_edit_h3image or qwen_edit_fibo or qwen_edit_ph3image{charsheet_ui.h3image()}
+                else{charsheet_ui.qwen()})))
               if qwen_edit_sheet.enabled and array.len(generations)==0{let _=desk.set_bool(session,"qwen_edit_run","sensitive",true)}
               continue
             }
@@ -6604,10 +6607,74 @@ pub fn main(args: view<str>) -> i32
                 let _=desk.set_text(session,"qwen_edit_status","Another generation is already running")
                 continue
               }
-              // Character sheet: MiniMax H3-Image with the sheet's own prompt and size, then its final size and sharpen.
+              // Character sheet: MiniMax H3-Image, Qwen-Image-2.1 or Ideogram 4.6 with the sheet's own prompt (worded for
+              // that model) and size, then its final size and sharpen.
               if qwen_edit_sheet.enabled{
-                if qwen_edit_fibo or qwen_edit_ph3image or qwen_edit_ideogram{
-                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image or Qwen-Image-2.1: choose one under Edit model")
+                if qwen_edit_fibo or qwen_edit_ph3image{
+                  let _=desk.set_text(session,"qwen_edit_status","The character sheet runs on MiniMax H3-Image, Qwen-Image-2.1 or Ideogram 4.6: choose one under Edit model")
+                  continue
+                }
+                if qwen_edit_ideogram{
+                  if qwen_swap>0{
+                    let _=desk.set_text(session,"qwen_edit_status","Turn the face / head / body swap off for a character sheet")
+                    continue
+                  }
+                  if array.len(qwen_edit_references)>charsheet_ideogram.max_pictures(){
+                    let _=desk.set_text(session,"qwen_edit_status","An Ideogram 4.6 character sheet takes up to 4 pictures: remove some")
+                    continue
+                  }
+                  let isheet_absent=ideogram46.missing()
+                  if str.len(str.view(isheet_absent))>0{
+                    let _=desk.set_text(session,"qwen_edit_status",str.view(isheet_absent))
+                    continue
+                  }
+                  if qwen_edit_random_seed{
+                    qwen_edit_seed=cast.wrap(random_seed())
+                    let isheet_seed:i64=cast.sat(qwen_edit_seed)
+                    let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(isheet_seed)))
+                  }
+                  let isheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,charsheet_ui.ideogram())
+                  // The sheet's caption is used as written (a caption: the magic prompt passes it through), at the sheet's
+                  // size; no snapback (the sheet is never the size of picture 1).
+                  var isheet_request=parameters.ideogram46_defaults()
+                  let _=ref.swap(struct.borrow(isheet_request,field=prompt),string.copy(str.view(isheet_plan.prompt)))
+                  let _=ref.swap(struct.borrow(isheet_request,field=images),copy_paths(qwen_edit_references))
+                  struct.set(isheet_request,false,field=snapback)
+                  struct.set(isheet_request,false,field=magic)
+                  struct.set(isheet_request,isheet_plan.width,field=width)
+                  struct.set(isheet_request,isheet_plan.height,field=height)
+                  struct.set(isheet_request,qwen_edit_seed,field=seed)
+                  let isheet_folder=path.join(output_directory,"ideogram46/charsheet")
+                  let isheet_stem=text.concat("ideogram46-charsheet-",string.from_int(time.monotonic_ns()))
+                  let isheet_output=match library.unused_output(str.view(isheet_folder),str.view(isheet_stem),".png"){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  let _=ref.swap(struct.borrow(isheet_request,field=output),isheet_output)
+                  running_parameters=match parameters.encode_ideogram46(isheet_request){
+                    ok(value)=>value,
+                    err(message)=>{let _=desk.set_text(session,"qwen_edit_status",message)
+                      continue},
+                  }
+                  var isheet_receiver=match channel.open(128,1024){
+                    ok(value)=>value,
+                    err(problem)=>{var held=problem
+                      let _=desk.set_text(session,"qwen_edit_status",channel.message(held))
+                      continue},
+                  }
+                  generation_started=time.monotonic_ns()
+                  qwen_edit_active=true
+                  var isheet_work=charsheet_job.IdeogramSheetJob{render:ideogram46.Ideogram46Job{request:isheet_request,
+                    progress:generation_ticket(isheet_receiver,str.view(generation_session_tag))},
+                    final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
+                  array.push(progress_receivers,isheet_receiver)
+                  free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                  array.push(generations,task.spawn(isheet_work,fn=charsheet_job.run_ideogram))
+                  let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
+                  let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Ideogram 4.6 character sheet · ",
+                    str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),charsheet_ui.ideogram())))))
+                  let _=desk.set_text(session,"gen_run_state","Generating")
                   continue
                 }
                 if not qwen_edit_h3image{
@@ -6624,7 +6691,7 @@ pub fn main(args: view<str>) -> i32
                     let qsheet_seed:i64=cast.sat(qwen_edit_seed)
                     let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(qsheet_seed)))
                   }
-                  let qsheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,true)
+                  let qsheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,charsheet_ui.qwen())
                   var qsheet_more:array<string>=[]
                   var qsheet_index:u64=1
                   loop{if qsheet_index>=array.len(qwen_edit_references){break}
@@ -6674,7 +6741,7 @@ pub fn main(args: view<str>) -> i32
                   array.push(generations,task.spawn(qsheet_work,fn=charsheet_job.run_qwen))
                   let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                   let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Qwen-Image-2.1 character sheet · ",
-                    str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),true)))))
+                    str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),charsheet_ui.qwen())))))
                   let _=desk.set_text(session,"gen_run_state","Generating")
                   continue
                 }
@@ -6692,7 +6759,7 @@ pub fn main(args: view<str>) -> i32
                   let sheet_seed:i64=cast.sat(qwen_edit_seed)
                   let _=desk.set_text(session,"qwen_edit_seed",str.view(string.from_int(sheet_seed)))
                 }
-                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,false)
+                let sheet_plan=charsheet_ui.plan(qwen_edit_sheet,array.len(qwen_edit_references),qwen_edit_seed,charsheet_ui.h3image())
                 var sheet_request=parameters.h3image_defaults()
                 let _=ref.swap(struct.borrow(sheet_request,field=prompt),string.copy(str.view(sheet_plan.prompt)))
                 let _=ref.swap(struct.borrow(sheet_request,field=images),copy_paths(qwen_edit_references))
@@ -6730,7 +6797,7 @@ pub fn main(args: view<str>) -> i32
                 array.push(generations,task.spawn(sheet_work,fn=charsheet_job.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the character sheet · ",
-                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),false)))))
+                  str.view(charsheet_ui.size_note(qwen_edit_sheet,array.len(qwen_edit_references),charsheet_ui.h3image())))))
                 let _=desk.set_text(session,"gen_run_state","Generating")
                 continue
               }

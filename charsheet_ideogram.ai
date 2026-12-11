@@ -1,0 +1,437 @@
+// The character sheet worded for Ideogram 4.6, in the two caption forms its prompting guide gives (the creator's
+// docs/prompting.md and its magic-prompt system prompts):
+//  - pictures (1 to 4): an instruction caption, {"instruction_caption": {high_level_instruction,
+//    content_change_instructions, content_that_stay_the_same, style_change_instructions, style_that_stay_the_same}},
+//    each entry {type, desc} with the types the image-to-image system prompt allows. The subject is named with its
+//    picture ("the person from image 1") at every mention, the layout is said in words (no boxes in an edit).
+//  - no pictures: a JSON caption, {high_level_description, style_description, compositional_deconstruction:
+//    {background, elements}}, one element per panel with its bounding box ([y_min, x_min, y_max, x_max], 0 to 1000),
+//    so the model is told where every view goes.
+// The sheet itself (views, rows, notes, style, NSFW choice) is charsheet.ai's, the same as for H3-Image and
+// Qwen-Image-2.1. A caption starts with "{", so Ideogram's magic prompt passes it through unchanged.
+module app.mm_air.charsheet_ideogram
+import std.json as json
+import std.math as math
+import std.text as text
+import "charsheet.ai" as sheet
+import "charsheet_texts.ai" as texts
+
+// Ideogram 4.6 renders at most 4096x4096 pixels in all (16 MP), sides in multiples of 16 (the sheet's 32 grid).
+pub fn max_megapixels()->f64 effects {} { 15.9 }
+// Ideogram 4.6 takes at most 4 reference pictures.
+pub fn max_pictures()->u64 effects {} { 4 }
+
+fn noun(kind:u64)->str effects {} {
+  if kind==1 {"creature"} else if kind==2 {"animal"} else if kind==3 {"vehicle"} else {"person"}
+}
+
+fn sheet_name(kind:u64)->str effects {} {
+  if kind==3 {"design reference sheet"} else if kind==2 {"reference sheet"} else {"character reference sheet"}
+}
+
+fn number(value:u64)->string effects {alloc} { string.from_int(cast.sat(value)) }
+
+// "<Picture 3>" -> "image 3", "<Subject 1>" -> the subject with its picture.
+fn plain_tags(source:str,subject:str)->string effects {alloc} {
+  var out=text.replace(source,"<Subject 1>",subject)
+  var n:u64=1
+  loop{if n>9{break}
+    var tag=string.copy("<Picture ")
+    string.append(tag,str.view(number(n)))
+    string.append(tag,">")
+    var plain=string.copy("image ")
+    string.append(plain,str.view(number(n)))
+    out=text.replace(str.view(out),str.view(tag),str.view(plain))
+    n=n+1}
+  out
+}
+
+fn entry(out:ref<string>,first:bool,kind:str,desc:str)->unit effects {alloc} {
+  if not first {string.append(out,",")}
+  string.append(out,"{\"type\":")
+  string.append(out,str.view(json.quote(kind)))
+  string.append(out,",\"desc\":")
+  string.append(out,str.view(json.quote(desc)))
+  string.append(out,"}")
+}
+
+fn key(out:ref<string>,first:bool,name:str,value:str)->unit effects {alloc} {
+  if not first {string.append(out,",")}
+  string.append(out,str.view(json.quote(name)))
+  string.append(out,":")
+  string.append(out,str.view(json.quote(value)))
+}
+
+fn style_target(style:u64)->str effects {} {
+  if style==1 {
+    return "high-resolution studio photographs of a real subject, with natural photographic skin, hair, fabric and material textures, true-to-life proportions, realistic soft lighting and the fine detail of a real camera, in every view including the face and the whole head"
+  }
+  if style==2 {
+    return "a polished 2D anime illustration with clean confident line art, flat cel shading with crisp shadow shapes, vivid saturated colours, large expressive anime eyes and simplified stylised faces, skin and hair, in every view including the face and the whole head"
+  }
+  "a stylised cartoon character in the look of a modern 3D animated feature film, with smooth sculpted shapes, slightly exaggerated proportions, a large expressive head with big eyes, soft clean shading and rich saturated colours, in every view including the face and the whole head"
+}
+
+fn kept(kind:u64)->str effects {} {
+  if kind==1 {return "identity, species, face, body proportions, fur, skin, scales or feathers, markings, tail, wings, outfit, footwear, accessories and colours"}
+  if kind==2 {return "identity, species or breed, body proportions, coat, markings, colours and any tack, harness, collar or accessories"}
+  if kind==3 {return "make and model design, body shape, proportions, paint and colours, decals, trim, lights and wheels"}
+  "identity, face, hairstyle, skin tone, body proportions, outfit, footwear, accessories, colours and markings"
+}
+
+fn ordinal(index:u64)->str effects {} {
+  if index==0 {"first"} else if index==1 {"second"} else if index==2 {"third"} else if index==3 {"fourth"}
+  else if index==4 {"fifth"} else if index==5 {"sixth"} else if index==6 {"seventh"} else if index==7 {"eighth"}
+  else if index==8 {"ninth"} else if index==9 {"tenth"} else {"eleventh"}
+}
+
+fn count_word(count:u64)->str effects {} {
+  if count==1 {"one panel"} else if count==2 {"two panels"} else if count==3 {"three panels"}
+  else if count==4 {"four panels"} else if count==5 {"five panels"} else if count==6 {"six panels"}
+  else if count==7 {"seven panels"} else {"eight panels"}
+}
+
+// "top", "middle", "bottom", ... for row `before` (0-based among the shown rows) of `rows`.
+fn row_name(before:u64,rows:u64)->str effects {} {
+  if rows==1 {return "only"}
+  if before==0 {return "top"}
+  if before==rows-1 {return "bottom"}
+  if rows==3 {return "middle"}
+  if before==1 {"second"} else {"third"}
+}
+
+// The workflow's height words for a row taking `share` of the sheet height.
+fn height_words(share:f64)->string effects {alloc} {
+  if share>=0.999 {return string.copy("fills the full image height")}
+  var index:u64=0
+  if share>0.225 {index=index+1}
+  if share>0.29166666666666663 {index=index+1}
+  if share>0.3666666666666667 {index=index+1}
+  if share>0.45 {index=index+1}
+  if share>0.55 {index=index+1}
+  if share>0.6333333333333333 {index=index+1}
+  if share>0.7083333333333333 {index=index+1}
+  if share>0.775 {index=index+1}
+  line_of(texts.row_heights(),index)
+}
+
+// ---- pictures: the instruction caption, one entry per panel (an edit has no boxes: each panel is placed in words)
+
+fn instruction(input:ref<sheet.Input>,built:ref<sheet.Built>,kind:u64)->string effects {alloc} {
+  let thing=noun(kind)
+  var subject=string.copy("the ")
+  string.append(subject,thing)
+  string.append(subject," from image 1")
+  let vehicle=kind==3
+  let move_type=if vehicle {"object_reference:object_move"} else {"character_reference:character_move"}
+  var high=string.copy(if built.lone_closeup {"A clean, tightly cropped close-up picture of "}
+    else if built.one {"A clean reference picture of "} else {"A clean multi-view "})
+  if not built.one {string.append(high,sheet_name(kind))
+    string.append(high," of ")}
+  string.append(high,str.view(subject))
+  string.append(high," alone on a seamless pure white background")
+  var out=string.copy("{\"instruction_caption\":{")
+  key(out,true,"high_level_instruction",str.view(high))
+  string.append(out,",\"content_change_instructions\":[")
+  let lines=texts.view_lines(kind)
+  let closing=plain_tags(str.view(text.replace(str.view(line_of(lines,13)),"[SUBJECT]",str.view(subject))),str.view(subject))
+  if built.one {
+    // one view: the sheet's own words for it
+    var arrange=string.copy("Show ")
+    string.append(arrange,str.view(subject))
+    string.append(arrange," once, as one single view on a seamless pure white background. ")
+    string.append(arrange,str.view(plain_tags(str.view(text.replace(str.view(built.layout),"[SUBJECT]",str.view(subject))),
+      str.view(subject))))
+    string.append(arrange," ")
+    string.append(arrange,sheet.content_sentence(input.nsfw,kind))
+    entry(out,true,move_type,str.view(arrange))
+  } else {
+    var panels=if built.custom {custom_panels(kind,built)} else {default_panels(kind)}
+    // the rows: their tops in order, their panel counts
+    var tops:array<f64>=[]
+    var bottoms:array<f64>=[]
+    var counts:array<u64>=[]
+    var i:u64=0
+    loop{if i>=array.len(panels){break}
+      let p=array.get(panels,i)
+      let last=array.len(tops)
+      if last==0 or array.get(tops,last-1)!=p.top {
+        array.push(tops,p.top)
+        array.push(bottoms,p.bottom)
+        array.push(counts,1)
+      } else {
+        array.set(counts,last-1,array.get(counts,last-1)+1)
+      }
+      i=i+1}
+    let rows=array.len(tops)
+    var grid=string.copy("Arrange ")
+    string.append(grid,str.view(subject))
+    string.append(grid," into a reference sheet of exactly ")
+    string.append(grid,str.view(number(array.len(panels))))
+    string.append(grid," panels in ")
+    string.append(grid,if rows==1 {"one row"} else if rows==2 {"two rows"} else if rows==3 {"three rows"} else {"four rows"})
+    string.append(grid," on a seamless pure white background, every panel showing ")
+    string.append(grid,str.view(subject))
+    string.append(grid," exactly once.")
+    var r:u64=0
+    loop{if r>=rows{break}
+      string.append(grid," The ")
+      string.append(grid,row_name(r,rows))
+      string.append(grid," row ")
+      string.append(grid,str.view(height_words(array.get(bottoms,r)-array.get(tops,r))))
+      string.append(grid," and holds exactly ")
+      string.append(grid,count_word(array.get(counts,r)))
+      string.append(grid," side by side, one single view of ")
+      string.append(grid,str.view(subject))
+      string.append(grid," in each panel and no extra figures.")
+      r=r+1}
+    string.append(grid," The panels tile the whole canvas edge to edge, separated only by thin white gutters, with no title area and no empty margins. ")
+    string.append(grid,str.view(closing))
+    string.append(grid," Soft, even, diffused lighting shows form and detail without dramatic shadows, and the sheet carries no text, labels, numbers, arrows or borders. ")
+    string.append(grid,sheet.content_sentence(input.nsfw,kind))
+    entry(out,true,move_type,str.view(grid))
+    // one entry per panel, placed by row and position from the left
+    var row:u64=0
+    var in_row:u64=0
+    i=0
+    loop{if i>=array.len(panels){break}
+      let p=array.get(panels,i)
+      if i>0 and array.get(panels,i-1).top!=p.top {
+        row=row+1
+        in_row=0
+      }
+      var place=string.copy("In the ")
+      string.append(place,ordinal(in_row))
+      string.append(place," panel from the left of the ")
+      string.append(place,row_name(row,rows))
+      string.append(place," row, show ")
+      string.append(place,str.view(subject))
+      string.append(place," in ")
+      let view=if p.line==plan_view() {string.copy("a top-down plan view of the complete vehicle from directly above")}
+        else {line_of(lines,p.line)}
+      string.append(place,str.view(view))
+      string.append(place,", ")
+      let intro=if closeup(kind,p.line) {line_of(lines,12)} else {line_of(lines,11)}
+      string.append(place,str.view(text.replace(str.view(intro),"[SUBJECT]",str.view(subject))))
+      string.append(place,".")
+      entry(out,false,move_type,str.view(place))
+      in_row=in_row+1
+      i=i+1}
+  }
+  var background=string.copy("Replace the background of image 1 with a seamless pure white background behind ")
+  string.append(background,if built.one {"the subject."} else {"every panel."})
+  entry(out,false,"background_variation",str.view(background))
+  let details=text.trim(str.view(built.details))
+  if str.len(str.view(details))>0 {
+    var change=string.copy("Change ")
+    string.append(change,str.view(subject))
+    string.append(change," in every view, close-ups included, as the user asks: ")
+    string.append(change,str.view(plain_tags(str.view(details),str.view(subject))))
+    entry(out,false,if vehicle {"object_reference:object_modify"} else {"character_reference:character_modify"},str.view(change))
+  }
+  string.append(out,"],\"content_that_stay_the_same\":[")
+  var same=string.copy("The ")
+  string.append(same,kept(kind))
+  string.append(same," of ")
+  string.append(same,str.view(subject))
+  string.append(same,", identical in every view")
+  if str.len(str.view(details))>0 {string.append(same," apart from the changes asked for")}
+  string.append(same,".")
+  if input.count==2 {
+    string.append(same," Image 2 shows this same ")
+    string.append(same,thing)
+    string.append(same," from another angle or in more detail.")
+  } else if input.count>2 {
+    string.append(same," Images 2 to ")
+    string.append(same,str.view(number(input.count)))
+    string.append(same," show this same ")
+    string.append(same,thing)
+    string.append(same," from other angles or in more detail.")
+  }
+  entry(out,true,if vehicle {"object_reference:object_same"} else {"character_reference:character_same"},str.view(same))
+  string.append(out,"],\"style_change_instructions\":[")
+  if input.style>=1 and input.style<=3 {
+    var transfer=string.copy("From the look of image 1 to ")
+    string.append(transfer,style_target(input.style))
+    string.append(transfer,".")
+    entry(out,true,"style_transfer",str.view(transfer))
+  }
+  string.append(out,"],\"style_that_stay_the_same\":[")
+  if input.style==0 or input.style>3 {
+    entry(out,true,"style_reference",
+      "The visual medium and art style of image 1, its rendering technique, line work, shading, colouring, surface texture and level of realism, in every view.")
+  }
+  string.append(out,"]}}")
+  out
+}
+
+// ---- no pictures: the JSON caption with one box per panel
+
+type Panel = struct {line:u64,top:f64,left:f64,bottom:f64,right:f64}
+
+fn panel(line:u64,top:f64,left:f64,bottom:f64,right:f64)->Panel effects {} {
+  Panel {line:line,top:top,left:left,bottom:bottom,right:right}
+}
+
+// a row of equal panels from `top` to `bottom` holding `lines` in order
+fn even_row(panels:ref<array<Panel>>,lines:ref<array<u64>>,top:f64,bottom:f64)->unit effects {alloc} {
+  let count=array.len(lines)
+  if count==0 {return ()}
+  let total:f64=cast.float(count)
+  let width=1.0/total
+  var i:u64=0
+  loop{if i>=count{break}
+    let at:f64=cast.float(i)
+    array.push(panels,panel(array.get(lines,i),top,at*width,bottom,(at+1.0)*width))
+    i=i+1}
+}
+
+// The vehicle default layout's plan view has no view line of its own.
+fn plan_view()->u64 effects {} { 99 }
+
+fn default_panels(kind:u64)->array<Panel> effects {alloc} {
+  var panels:array<Panel>=[]
+  if kind<2 {
+    var top:array<u64>=[0,2,3,5]
+    var bottom:array<u64>=[6,8,9,10]
+    even_row(panels,top,0.0,0.667)
+    even_row(panels,bottom,0.667,1.0)
+    return panels
+  }
+  if kind==2 {
+    var top:array<u64>=[2,3]
+    even_row(panels,top,0.0,0.55)
+    // two narrow full-body panels, then three wider head close-ups
+    array.push(panels,panel(0,0.55,0.0,1.0,0.15))
+    array.push(panels,panel(5,0.55,0.15,1.0,0.3))
+    array.push(panels,panel(6,0.55,0.3,1.0,0.5333))
+    array.push(panels,panel(8,0.55,0.5333,1.0,0.7667))
+    array.push(panels,panel(10,0.55,0.7667,1.0,1.0))
+    return panels
+  }
+  var first:array<u64>=[2,3]
+  var second:array<u64>=[1,4]
+  var third:array<u64>=[0,5,plan_view(),7]
+  even_row(panels,first,0.0,0.36)
+  even_row(panels,second,0.36,0.72)
+  even_row(panels,third,0.72,1.0)
+  panels
+}
+
+fn custom_panels(kind:u64,built:ref<sheet.Built>)->array<Panel> effects {alloc} {
+  var panels:array<Panel>=[]
+  var top:f64=0.0
+  var row:u64=1
+  loop{if row>4{break}
+    var lines:array<u64>=[]
+    var t:u64=0
+    loop{if t>=array.len(struct.borrow(built,field=tagged)){break}
+      if array.get(struct.borrow(built,field=tagged),t)==row {array.push(lines,array.get(struct.borrow(built,field=tagged),t+1))}
+      t=t+2}
+    if array.len(lines)>0 {
+      let share=if built.one {1.0} else {sheet.row_share(kind,struct.borrow(built,field=slots),row)}
+      let bottom=if top+share>0.999 {1.0} else {top+share}
+      even_row(panels,lines,top,bottom)
+      top=bottom
+    }
+    row=row+1}
+  panels
+}
+
+fn per_mille(value:f64)->string effects {alloc} {
+  let clamped=if value<0.0 {0.0} else if value>1.0 {1.0} else {value}
+  let whole:u64=cast.sat(math.floor(clamped*1000.0+0.5))
+  number(whole)
+}
+
+fn closeup(kind:u64,line:u64)->bool effects {} { line>=6 and line<=10 and line!=plan_view() and kind<=3 }
+
+fn panel_desc(kind:u64,line:u64,name:str)->string effects {alloc} {
+  let lines=texts.view_lines(kind)
+  var view=if line==plan_view() {string.copy("a top-down plan view of the complete vehicle from directly above")}
+    else {line_of(lines,line)}
+  var out=string.copy("The same ")
+  string.append(out,name)
+  string.append(out," as in every other panel, ")
+  string.append(out,str.view(view))
+  string.append(out,", ")
+  let intro=if closeup(kind,line) {line_of(lines,12)} else {line_of(lines,11)}
+  var subject=string.copy("the ")
+  string.append(subject,name)
+  string.append(out,str.view(text.replace(str.view(intro),"[SUBJECT]",str.view(subject))))
+  string.append(out,".")
+  out
+}
+
+fn line_of(source:str,index:u64)->string effects {alloc} {
+  var parts=text.split(source,"\n")
+  if index>=array.len(parts){return string.new()}
+  string.copy(str.view(array.borrow(parts,index)))
+}
+
+fn style_object(out:ref<string>,style:u64)->unit effects {alloc} {
+  string.append(out,",\"style_description\":{")
+  key(out,true,"aesthetics","clean, neutral, consistent character reference sheet")
+  key(out,false,"lighting","soft, even, diffused studio lighting that reveals form and detail without dramatic shadows")
+  if style==2 or style==3 {
+    key(out,false,"medium",if style==2 {"illustration"} else {"3d_render"})
+    key(out,false,"art_style",style_target(style))
+  } else {
+    key(out,false,"photo","high-resolution studio photograph, sharp focus, true-to-life proportions")
+    key(out,false,"medium","photograph")
+  }
+  string.append(out,"}")
+}
+
+fn picture(input:ref<sheet.Input>,built:ref<sheet.Built>,kind:u64)->string effects {alloc} {
+  let name=texts.name_when_nothing(kind)
+  // "the character" -> "character"
+  let bare=if str.len(name)>4 {str.slice(name,4,str.len(name))} else {name}
+  var high=string.copy(str.view(text.replace(str.view(built.head),"[SUBJECT]",name)))
+  if str.len(str.view(built.labelled))>0 {
+    string.append(high," ")
+    let labelled=text.trim(str.view(built.labelled))
+    string.append(high,str.view(labelled))
+    let last=str.slice(str.view(labelled),str.len(str.view(labelled))-1,str.len(str.view(labelled)))
+    if last!="." and last!="!" and last!="?" {string.append(high,".")}
+  }
+  string.append(high," ")
+  string.append(high,sheet.content_sentence(input.nsfw,kind))
+  var out=string.copy("{")
+  key(out,true,"high_level_description",str.view(high))
+  // Match reference with no picture: the style is the one the details name, a photograph when they name none.
+  let notes_given=str.len(str.view(text.trim(str.view(built.details))))>0
+  if input.style>=1 and input.style<=3 {style_object(out,input.style)}
+  else if not notes_given {style_object(out,1)}
+  string.append(out,",\"compositional_deconstruction\":{")
+  key(out,true,"background",
+    "A seamless pure white background fills the whole canvas; the panels tile it edge to edge, separated only by thin white gutters a few pixels wide, with no title area, text, labels, numbers, arrows, borders or watermark.")
+  string.append(out,",\"elements\":[")
+  var panels=if built.custom {custom_panels(kind,built)} else {default_panels(kind)}
+  var i:u64=0
+  loop{if i>=array.len(panels){break}
+    let p=array.get(panels,i)
+    if i>0 {string.append(out,",")}
+    string.append(out,"{\"type\":\"obj\",\"bbox\":[")
+    string.append(out,str.view(per_mille(p.top)))
+    string.append(out,",")
+    string.append(out,str.view(per_mille(p.left)))
+    string.append(out,",")
+    string.append(out,str.view(per_mille(p.bottom)))
+    string.append(out,",")
+    string.append(out,str.view(per_mille(p.right)))
+    string.append(out,"],\"desc\":")
+    string.append(out,str.view(json.quote(str.view(panel_desc(kind,p.line,bare)))))
+    string.append(out,"}")
+    i=i+1}
+  string.append(out,"]}}")
+  out
+}
+
+// The Ideogram 4.6 caption of the sheet `input` describes (its `count` pictures, at most 4, go to the model as
+// image 1 to image 4 in order).
+pub fn caption(input:ref<sheet.Input>)->string effects {alloc} {
+  let kind:u64=if input.kind>3 {3} else {input.kind}
+  let built=sheet.build(input)
+  if input.count==0 {picture(input,built,kind)} else {instruction(input,built,kind)}
+}

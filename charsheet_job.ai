@@ -8,11 +8,25 @@ import std.text as text
 import "charsheet.ai" as sheet
 import "generate.ai" as generation
 import "h3image.ai" as h3image
+import "ideogram46.ai" as ideogram46
 import "parameters.ai" as parameters
 
 pub type CharSheetJob = struct {render:h3image.H3ImageJob,final_index:u64,sharpen:bool}
 // The same sheet made by Qwen-Image-2.1 edit (or text to image when there are no pictures).
 pub type QwenSheetJob = struct {render:generation.QwenImageJob,final_index:u64,sharpen:bool}
+// The same sheet made by Ideogram 4.6 (an edit of 1 to 4 pictures, or text to image), its prompt the sheet's caption.
+pub type IdeogramSheetJob = struct {render:ideogram46.Ideogram46Job,final_index:u64,sharpen:bool}
+
+pub fn run_ideogram(job:IdeogramSheetJob own)->generation.Outcome
+    effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{
+  var owned=job
+  let final_index=owned.final_index
+  let sharpen=owned.sharpen
+  var render=struct.replace(owned,ideogram46.Ideogram46Job{request:parameters.ideogram46_defaults(),
+    progress:generation.no_progress()},field=render)
+  var finished=ideogram46.run(render)
+  finished_sheet(finished,final_index,sharpen)
+}
 
 pub fn run_qwen(job:QwenSheetJob own)->generation.Outcome
     effects{alloc,env,ffi,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time}{

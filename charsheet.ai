@@ -18,7 +18,12 @@ pub type Input = struct {notes:string,kind:u64,default_layout:bool,seed:u64,view
   picture_notes:string,count:u64,nsfw:bool}
 
 // aspect: width / height for the sheet, 0 = use the chosen aspect ratio.
-pub type Built = struct {prompt:string,aspect:f64}
+// The pieces of the sheet as well, for the Ideogram 4.6 wording (charsheet_ideogram.ai): head is the opening with
+// its style and idea filled in, labelled the user's details with their label ("" without), layout the layout text
+// with [SUBJECT] still in it, details the user's details alone, tagged the (row, view line) pairs in the order the
+// views are named (row 0 = not shown), slots the panels per row 1..4.
+pub type Built = struct {prompt:string,aspect:f64,head:string,labelled:string,layout:string,details:string,
+  tagged:array<u64>,slots:array<u64>,custom:bool,one:bool,lone_closeup:bool}
 
 fn n(value:bool)->u64 effects {} { if value {1} else {0} }
 
@@ -147,6 +152,14 @@ fn panel_factor(kind:u64,row:u64)->f64 effects {} {
 fn inverse(kind:u64,row:u64,panels:u64)->f64 effects {} {
   if panels==0 {return 0.0}
   1.0/(cast.float(panels)*panel_factor(kind,row))
+}
+
+// The share of the sheet height row `row` (1..4) takes, as the custom layout's heights are worked out.
+pub fn row_share(kind:u64,slots:ref<array<u64>>,row:u64)->f64 effects {} {
+  let total=inverse(kind,1,array.get(slots,0))+inverse(kind,2,array.get(slots,1))+inverse(kind,3,array.get(slots,2))+
+    inverse(kind,4,array.get(slots,3))
+  if total<=0.0 {return 0.0}
+  inverse(kind,row,array.get(slots,row-1))/total
 }
 
 fn joined(parts:ref<array<string>>)->string effects {alloc} {
@@ -303,6 +316,7 @@ pub fn build(input:ref<Input>)->Built effects {alloc} {
       str.view(closing))
   }
   let subject=if nothing {texts.name_when_nothing(kind)} else {texts.subject_with_picture()}
+  let raw_layout=string.copy(str.view(layout))
   layout=text.replace(str.view(layout),"[SUBJECT]",subject)
   // the head, its style, the idea
   var head=string.copy(if nothing {texts.nothing_uploaded(kind)} else {texts.uploaded(kind)})
@@ -351,7 +365,9 @@ pub fn build(input:ref<Input>)->Built effects {alloc} {
   }
   string.append(prompt," ")
   string.append(prompt,content_sentence(input.nsfw,kind))
-  Built {prompt:prompt,aspect:aspect}
+  let head_out=string.copy(str.view(head))
+  Built {prompt:prompt,aspect:aspect,head:head_out,labelled:labelled,layout:raw_layout,details:notes,tagged:tagged,
+    slots:slots,custom:custom,one:one,lone_closeup:lone_closeup}
 }
 
 // MM-Air's content choice, added after the workflow's prompt. Safe for work keeps every view clothed; NSFW

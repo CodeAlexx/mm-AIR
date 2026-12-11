@@ -5,6 +5,7 @@ import std.math as math
 import std.text as text
 import "../AIR/toolkits/desktop/ui.ai" as desk
 import "charsheet.ai" as sheet
+import "charsheet_ideogram.ai" as ideogram_sheet
 
 pub type Settings = struct {enabled:bool,nsfw:bool,kind:u64,style:u64,notes:string,picture_notes:string,
   default_layout:bool,views:sheet.Views,fit:bool,aspect:u64,megapixels:f64,final_index:u64,sharpen:bool}
@@ -99,21 +100,32 @@ pub fn input(settings:ref<Settings>,count:u64,seed:u64)->sheet.Input effects {al
 
 pub type Plan = struct {prompt:string,width:u64,height:u64}
 
-// qwen: worded for Qwen-Image-2.1 and rendered at no more than its largest size.
-pub fn plan(settings:ref<Settings>,count:u64,seed:u64,qwen:bool)->Plan effects {alloc} {
+// The model a sheet is made with.
+pub fn h3image()->u64 effects {} { 0 }
+pub fn qwen()->u64 effects {} { 1 }
+pub fn ideogram()->u64 effects {} { 2 }
+
+fn largest(target:u64)->f64 effects {} {
+  if target==qwen() {sheet.qwen_max_megapixels()} else if target==ideogram() {ideogram_sheet.max_megapixels()} else {16.1}
+}
+
+// target: worded for that model (H3-Image: the workflow's prompt; Qwen-Image-2.1: its edit wording; Ideogram 4.6:
+// its JSON caption) and rendered at no more than its largest size.
+pub fn plan(settings:ref<Settings>,count:u64,seed:u64,target:u64)->Plan effects {alloc} {
   var wanted=input(settings,count,seed)
   let built=sheet.build(wanted)
-  let megapixels=if qwen and settings.megapixels>sheet.qwen_max_megapixels() {sheet.qwen_max_megapixels()}
+  let megapixels=if target!=h3image() and settings.megapixels>largest(target) {largest(target)}
     else {settings.megapixels}
   let size=sheet.render_size(settings.aspect,megapixels,built.aspect)
-  let prompt=if qwen {sheet.qwen_wording(str.view(built.prompt),settings.kind,count)}
+  let prompt=if target==qwen() {sheet.qwen_wording(str.view(built.prompt),settings.kind,count)}
+    else if target==ideogram() {ideogram_sheet.caption(wanted)}
     else {string.copy(str.view(built.prompt))}
   Plan {prompt:prompt,width:size.width,height:size.height}
 }
 
 // "Renders 4992x3328 (15.8 MP), saved at 2048x1365" for the size line under the controls.
-pub fn size_note(settings:ref<Settings>,count:u64,qwen:bool)->string effects {alloc} {
-  let planned=plan(settings,count,0,qwen)
+pub fn size_note(settings:ref<Settings>,count:u64,target:u64)->string effects {alloc} {
+  let planned=plan(settings,count,0,target)
   let saved=sheet.final_size(settings.final_index,planned.width,planned.height)
   var out=string.copy("Renders ")
   string.append(out,str.view(string.from_int(planned.width)))
@@ -125,7 +137,8 @@ pub fn size_note(settings:ref<Settings>,count:u64,qwen:bool)->string effects {al
   string.append(out,str.view(string.from_int(saved.width)))
   string.append(out,"x")
   string.append(out,str.view(string.from_int(saved.height)))
-  if qwen and settings.megapixels>sheet.qwen_max_megapixels() {string.append(out," · Qwen-Image-2.1 renders at most 4.2 MP")}
+  if target==qwen() and settings.megapixels>sheet.qwen_max_megapixels() {string.append(out," · Qwen-Image-2.1 renders at most 4.2 MP")}
+  if target==ideogram() and settings.megapixels>ideogram_sheet.max_megapixels() {string.append(out," · Ideogram 4.6 renders at most 16 MP")}
   if count==0 {string.append(out," · no pictures: designs a new subject")}
   out
 }
