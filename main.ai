@@ -1015,6 +1015,34 @@ fn lora_family(model: u32) -> str effects {} {
 fn lora_listed(model: u32, name: str) -> bool effects {} {
   str.starts_with(name,lora_family(model)) or (model == parameters.h3image_model_index() and str.starts_with(name,"h3-"))
 }
+// A library LoRA (a file or PEFT folder of the LoRA folder) fits a model when its name is listed for it; a LoRA
+// added with Browse files is kept (its name says nothing). Drops the library LoRAs that do not fit `model`,
+// so a LoRA of another model never reaches its run; returns the dropped names, comma separated.
+fn drop_unfit_loras(model: u32, loras: ref<array<parameters.LoraEntry>>) -> string effects {alloc,env,fs.read,fs.meta} {
+  let folder: string = path.normalize(str.view(lora_library_folder()))
+  var kept: array<parameters.LoraEntry> = array.new()
+  var dropped: string = string.new()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(loras) { break }
+    let entry = array.borrow(loras,i)
+    let full: string = path.normalize(str.view(struct.borrow(entry,field=path)))
+    let parent: string = path.normalize(str.view(path.dirname(str.view(full))))
+    let name: string = path.basename(str.view(full))
+    let in_library: bool = str.len(str.view(folder)) != 0 and
+      str.view(text.lower_ascii(str.view(parent))) == str.view(text.lower_ascii(str.view(folder)))
+    if in_library and not lora_listed(model,str.view(name)) {
+      if str.len(str.view(dropped)) != 0 { string.append(dropped,", ") }
+      string.append(dropped,str.view(name))
+    } else {
+      array.push(kept,parameters.LoraEntry {path:string.copy(str.view(struct.borrow(entry,field=path))),
+        strength:entry.strength,enabled:entry.enabled})
+    }
+    i = i + 1
+  }
+  let _ = ref.swap(loras,kept)
+  dropped
+}
 // Every entry of the LoRA folder, read fresh each time: the selected model's own (by name) first, then all others.
 fn lora_names(model: u32, folder: str) -> array<string> effects {alloc,fs.read,fs.meta} {
   var names: array<string> = match files.list_dir(folder) { ok(v) => v, err(_) => array.new(), }
@@ -5939,6 +5967,14 @@ pub fn main(args: view<str>) -> i32
                 lora_editor(session,generate_loras,selected_lora)
                 lora_family_now = string.copy(lora_family(model_index))
               }
+              let unfit_on_switch: string = drop_unfit_loras(model_index,generate_loras)
+              if str.len(str.view(unfit_on_switch)) != 0 {
+                selected_lora = if array.len(generate_loras) > 0 { 0 } else { 18446744073709551615 }
+                show_loras(session,generate_loras,selected_lora)
+                show_lora_choice(session,model_index,generate_loras)
+                lora_editor(session,generate_loras,selected_lora)
+                let _ = desk.set_text(session,"status",str.view(text.concat("LoRA removed (not for this model): ",str.view(unfit_on_switch))))
+              }
               if model_index==parameters.h3image_model_index(){
                 let absent=h3image.missing(str.view(generate_expander))
                 if str.len(str.view(absent))>0{generation_status(session,str.view(absent))}
@@ -9289,6 +9325,18 @@ pub fn main(args: view<str>) -> i32
                 seed=random_seed()
                 seed_valid=true
                 let _=show_seed_text(session,str.view(string.from_int(seed)))
+              }
+              if id == "generate_action" or id == "queue_take" or id == "gen_save_parameters" {
+                let unfit: string = drop_unfit_loras(model_index,generate_loras)
+                if str.len(str.view(unfit)) != 0 {
+                  selected_lora = if array.len(generate_loras) > 0 { 0 } else { 18446744073709551615 }
+                  show_loras(session,generate_loras,selected_lora)
+                  show_lora_choice(session,model_index,generate_loras)
+                  lora_editor(session,generate_loras,selected_lora)
+                  generation_status(session,str.view(text.concat("LoRA removed (not for this model): ",
+                    str.view(text.concat(str.view(unfit),". Pick this model's LoRA or run without one, then press again.")))))
+                  continue
+                }
               }
               if (id == "generate_action" or id == "queue_take" or id == "edit_run" or
                   id=="edit_outpaint_preview_window") and
