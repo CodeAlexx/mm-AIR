@@ -1475,6 +1475,7 @@ fn clear_result_view(session:ref<desk.Session>,safe:ref<safe_mode.State>) -> uni
   let _ = desk.set_bool(session,"gen_copy_downloads","sensitive",false)
   let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
   let _ = desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
+let _ = desk.set_bool(session,"gen_use_prompt","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_image_reference","sensitive",false)
   let _ = desk.set_bool(session,"gen_use_swap_character","sensitive",false)
   let _ = desk.set_bool(session,"gen_side_by_side","visible",false)
@@ -1502,6 +1503,7 @@ fn show_result(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
     let _ = safe_mode.picture(session,safe,"result_picture", filename)
   } else { let _ = safe_mode.play(session,safe,"result_video", filename) }
   let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", true)
+let _ = desk.set_bool(session,"gen_use_prompt","sensitive",true)
   let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", true)
   let _ = desk.set_bool(session,"gen_upscale_result","sensitive",true)
   let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", is_image)
@@ -1533,6 +1535,7 @@ fn show_source(session:ref<desk.Session>,safe:ref<safe_mode.State>,filename: str
       } else { show_result(session,safe,filename) }
       show_result_details(session,"")
       let _ = desk.set_bool(session, "gen_reuse_parameters", "sensitive", false)
+      let _ = desk.set_bool(session,"gen_use_prompt","sensitive",false)
       let _ = desk.set_bool(session, "gen_copy_downloads", "sensitive", false)
       let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
       let _ = desk.set_bool(session, "gen_use_image_reference", "sensitive", false)
@@ -8535,6 +8538,19 @@ pub fn main(args: view<str>) -> i32
               show_gallery_items(session,safe,history_newest,"gen_history",history)
               continue
             }
+            // Prompt: only the selected result's prompt goes into the prompt box; the model, LoRA and settings stay.
+            if id == "gen_use_prompt" {
+              let taken: string = parameters.result_prompt(str.view(saved_parameters))
+              if str.len(str.view(taken)) == 0 {
+                let _ = desk.set_text(session,"status","The selected result has no saved prompt")
+                continue
+              }
+              prompt = string.copy(str.view(taken))
+              let _ = desk.set_text(session,"gen_prompt_buffer",str.view(prompt))
+              select_mode(session,"generate")
+              let _ = desk.set_text(session,"status","Prompt copied from the selected result")
+              continue
+            }
             if id == "gen_reuse_parameters" {
               pending_parameters = string.copy(saved_parameters)
               // Reuse keeps the seed stored with the selected result.
@@ -8590,6 +8606,7 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_bool(session,"gen_copy_downloads","sensitive",false)
               let _ = desk.set_bool(session,"gen_upscale_result","sensitive",false)
               let _=desk.set_bool(session,"gen_reuse_parameters","sensitive",false)
+              let _=desk.set_bool(session,"gen_use_prompt","sensitive",false)
               let _=desk.set_bool(session,"gen_use_image_reference","sensitive",false)
               let _=desk.set_bool(session,"gen_use_swap_character","sensitive",false)
               let _=desk.set_bool(session,"gen_side_by_side","visible",false)

@@ -1522,6 +1522,13 @@ fn part(before:str,value:str,after:str)->string effects{alloc}{
   if value==""{return string.new()}
   text.concat(str.view(text.concat(before,value)),after)
 }
+// The prompt that made a result, exactly as written (empty when the parameters hold none).
+pub fn result_prompt(source:str)->string effects{alloc}{
+  var document=match json.parse(source){ok(value)=>value,err(_)=>{return string.new()},}
+  var object:u64=json.root()
+  match json.get(document,json.root(),"request"){some(index)=>{object=index},none=>{},}
+  text_at(document,object,"prompt")
+}
 pub fn result_summary(source:str)->array<string> effects{alloc}{
   var document=match json.parse(source){ok(value)=>value,err(_)=>{return []},}
   let schema=text_at(document,json.root(),"schema")
