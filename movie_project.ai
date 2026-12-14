@@ -2,6 +2,8 @@
 // The schema and prompt rules intentionally match Serenity's H3 Studio.
 module app.mm_air.movie_project
 
+import std.inference.h3.regional_transform as regional
+
 import std.codec as codec
 import std.files as files
 import std.json as json
@@ -21,7 +23,8 @@ pub type Shot=struct{
   brief:string,plan:string,soundscape:string,music:string,prompt_override:string,
   first_frame:string,last_frame:string,continue_from:string,
   motion_context_frames:u64,references:array<string>,takes:array<Take>,
-  selected_take:i64,locked:bool
+  selected_take:i64,locked:bool,
+  regional_transform:regional.Config
 }
 pub type Project=struct{
   title:string,format:u32,target_duration:f64,takes_per_shot:u64,delivery_fps:u64,
@@ -38,7 +41,7 @@ pub fn create_shot(id:u64,title:str)->Shot effects{alloc}{
     soundscape:string.copy("N/A"),music:string.copy("N/A"),
     prompt_override:string.new(),first_frame:string.new(),last_frame:string.new(),
     continue_from:string.new(),motion_context_frames:22,references:array.new(),
-    takes:array.new(),selected_take:-1,locked:false}
+    takes:array.new(),selected_take:-1,locked:false,regional_transform:regional.Config {}}
 }
 
 pub fn create()->Project effects{alloc}{
@@ -73,7 +76,7 @@ pub fn copy_shot(source:ref<Shot>,id:u64,title:str)->Shot effects{alloc}{
     last_frame:string.copy(struct.borrow(source,field=last_frame)),
     continue_from:string.copy(struct.borrow(source,field=continue_from)),
     motion_context_frames:source.motion_context_frames,references:refs,
-    takes:array.new(),selected_take:-1,locked:false}
+    takes:array.new(),selected_take:-1,locked:false,regional_transform:source.regional_transform}
 }
 
 fn full_copy_shot(source:ref<Shot>)->Shot effects{alloc}{
@@ -355,6 +358,13 @@ pub fn validate(shot:ref<Shot>)->result<unit,string> effects{alloc}{
       str.len(text.trim(struct.borrow(shot,field=prompt_override)))==0{
     return result.err("Write a shot brief, shot plan, or H3 prompt before rendering")}
   if array.len(struct.borrow(shot,field=references))>12{return result.err("H3 accepts at most 12 ordered references")}
+  try regional.validate(shot.regional_transform)
+  if regional.active(shot.regional_transform) and
+      (str.len(struct.borrow(shot,field=first_frame)) == 0 or
+       str.len(struct.borrow(shot,field=last_frame)) == 0 or
+       str.len(struct.borrow(shot,field=continue_from)) != 0) {
+    return result.err("Regional Transform needs a first and last frame in one shot")
+  }
   result.ok(())
 }
 
@@ -382,6 +392,10 @@ fn encode_shot(writer:ref<codec.Writer>,shot:ref<Shot>)->unit effects{alloc}{
   codec.field_text(writer,"prompt_override",struct.borrow(shot,field=prompt_override))
   codec.field_text(writer,"first_frame",struct.borrow(shot,field=first_frame))
   codec.field_text(writer,"last_frame",struct.borrow(shot,field=last_frame))
+  if regional.active(shot.regional_transform) {
+    codec.key(writer,"regional_transform")
+    regional.write(writer,shot.regional_transform)
+  }
   codec.field_text(writer,"continue_from",struct.borrow(shot,field=continue_from))
   codec.field_u64(writer,"motion_context_frames",shot.motion_context_frames)
   codec.key(writer,"references")
@@ -548,6 +562,10 @@ fn decode_shot(document:ref<json.Document>,reader:ref<codec.Reader>)->result<Sho
   let id=match codec.u64_or(document,reader,"id",1){ok(value)=>value,err(problem)=>{return result.err(codec.describe(problem))}}
   let title=match codec.text_or(document,reader,"title","Shot"){ok(value)=>value,err(problem)=>{return result.err(codec.describe(problem))}}
   var shot=create_shot(id,str.view(title))
+  match json.get(document,codec.node_index(reader),"regional_transform") {
+    some(index) => { struct.set(shot,try regional.read(document,index),field=regional_transform) },
+    none => {},
+  }
   struct.set(shot,match codec.f64_or(document,reader,"duration_seconds",8.0){ok(value)=>value,err(problem)=>{return result.err(codec.describe(problem))}},field=duration)
   struct.set(shot,match codec.u64_or(document,reader,"width",1344){ok(value)=>value,err(problem)=>{return result.err(codec.describe(problem))}},field=width)
   struct.set(shot,match codec.u64_or(document,reader,"height",768){ok(value)=>value,err(problem)=>{return result.err(codec.describe(problem))}},field=height)

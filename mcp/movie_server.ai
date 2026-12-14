@@ -5,10 +5,12 @@
 //   mm-air-movie-mcp [--allow-render] [--output-root DIR] [--gpu-run FILE] [--render-bin FILE] [--cuda-lib DIRS]
 module app.mm_air.mcp.movie_server
 
+import std.inference.h3.regional_transform as regional
+
 import std.codec as codec
 import std.files as files
 import std.json as json
-import std.lines as lines
+import std.console as console
 import std.math as math
 import std.path as path
 import std.process as proc
@@ -305,6 +307,10 @@ fn write_shot(w: ref<codec.Writer>, project: ref<movie.Project>, index: u64, ful
     codec.field_text(w, "prompt_override", struct.borrow(shot, field=prompt_override))
     codec.field_text(w, "first_frame", struct.borrow(shot, field=first_frame))
     codec.field_text(w, "last_frame", struct.borrow(shot, field=last_frame))
+    if regional.active(shot.regional_transform) {
+      codec.key(w,"regional_transform")
+      regional.write(w,shot.regional_transform)
+    }
     codec.field_text(w, "continue_from", struct.borrow(shot, field=continue_from))
     codec.field_u64(w, "motion_context_frames", shot.motion_context_frames)
     codec.field_text_array(w, "references", struct.borrow(shot, field=references))
@@ -357,7 +363,7 @@ fn set_text_field(shot: ref<movie.Shot>, key: str, value: string own) -> unit ef
 fn shot_keys() -> array<string> effects {alloc} {
   ["title", "brief", "shot_description", "soundscape", "music", "prompt_override", "first_frame", "last_frame",
    "continue_from", "duration_seconds", "width", "height", "steps", "seed", "motion_context_frames", "references",
-   "locked", "selected_take"]
+   "locked", "selected_take", "regional_transform"]
 }
 
 /// Apply a `fields` object to one shot; everything is checked before the caller writes the file.
@@ -392,6 +398,10 @@ fn apply_fields(d: ref<json.Document>, fields: u64, shot: ref<movie.Shot>) -> re
     struct.set(shot, v, field=seed) }, none => {}, }
   match try u64_arg(d, fields, "motion_context_frames") { some(v) => { struct.set(shot, v, field=motion_context_frames) }, none => {}, }
   match try bool_arg(d, fields, "locked") { some(v) => { struct.set(shot, v, field=locked) }, none => {}, }
+  match member(d,fields,"regional_transform") {
+    some(index) => { struct.set(shot,try regional.read(d,index),field=regional_transform) },
+    none => {},
+  }
   match member(d, fields, "references") {
     some(n) => {
       var refs: array<string> = try text_list(d, n, "references")
@@ -419,7 +429,7 @@ fn apply_fields(d: ref<json.Document>, fields: u64, shot: ref<movie.Shot>) -> re
 fn shot_keys_known() -> array<string> effects {alloc} {
   ["id", "title", "duration_seconds", "width", "height", "steps", "seed", "brief", "shot_description", "soundscape",
    "music", "prompt_override", "first_frame", "last_frame", "continue_from", "motion_context_frames", "references",
-   "takes", "take_job_ids", "take_states", "take_output_paths", "selected_take", "status", "output_path", "locked"]
+   "takes", "take_job_ids", "take_states", "take_output_paths", "selected_take", "status", "output_path", "locked", "regional_transform"]
 }
 
 fn project_keys_known() -> array<string> effects {alloc} {
@@ -633,6 +643,9 @@ fn render(s: ref<State>, d: ref<json.Document>) -> result<string, string> effect
       if array.len(ids) == 0 { return result.err("Every shot already has a selected finished take") }
     },
   }
+  let window: f64 = match try f64_arg(d, 0, "window_seconds") { some(v) => v, none => 20.0, }
+  let overlap: f64 = match try f64_arg(d, 0, "overlap_seconds") { some(v) => v, none => 3.0, }
+  if window <= 0.0 or overlap < 0.0 or overlap >= window { return result.err("window_seconds must be positive and overlap_seconds smaller than it") }
   // Fail closed before the GPU is touched: every named shot exists, is unlocked, has a prompt, a
   // renderable size and its pictures; a continuation's context exists or comes from an earlier shot here.
   var i: u64 = 0
@@ -653,6 +666,18 @@ fn render(s: ref<State>, d: ref<json.Document>) -> result<string, string> effect
       if not found { return result.err(text.concat(str.view(label), ": its continuation context is missing; render the shot it continues first")) }
     } else {
       var refs: array<string> = movie.effective_references(project, index)
+      if regional.active(shot.regional_transform) {
+        if array.len(refs) != 0 {
+          return result.err("Regional Transform needs keyframes without cast or reference images")
+        }
+        if str.view(transformer) != "convrot_i8" or str.view(attention) != "exact" {
+          return result.err("Regional Transform needs transformer_projection convrot_i8 and attention exact")
+        }
+        let window_frames: u64 = cast.sat(math.round(window * 24.0))
+        if movie.output_frames(shot) > window_frames {
+          return result.err("Increase window_seconds to cover the whole Regional Transform shot")
+        }
+      }
       if array.len(refs) > 9 { return result.err(text.concat(str.view(label), ": H3 accepts at most nine pictures (cast + references)")) }
       if array.len(refs) == 0 {
         if str.len(struct.borrow(shot, field=first_frame)) != 0 { array.push(refs, string.copy(struct.borrow(shot, field=first_frame))) }
@@ -693,9 +718,6 @@ fn render(s: ref<State>, d: ref<json.Document>) -> result<string, string> effect
     },
     none => {},
   }
-  let window: f64 = match try f64_arg(d, 0, "window_seconds") { some(v) => v, none => 20.0, }
-  let overlap: f64 = match try f64_arg(d, 0, "overlap_seconds") { some(v) => v, none => 3.0, }
-  if window <= 0.0 or overlap < 0.0 or overlap >= window { return result.err("window_seconds must be positive and overlap_seconds smaller than it") }
   let name: string = text.concat("job-", str.view(string.from_int(time.now_ms())))
   let dir: string = path.join(str.view(s.jobs), str.view(name))
   match files.mkdirs(str.view(dir)) { ok(_) => {}, err(problem) => { return result.err(string.copy(problem.message)) }, }
@@ -991,7 +1013,7 @@ fn describe(w: ref<codec.Writer>, name: str, description: str, readonly: bool, d
 }
 
 fn shot_fields_schema() -> str effects {} {
-  "{\"type\":\"object\",\"description\":\"Shot fields to set\",\"properties\":{\"title\":{\"type\":\"string\"},\"brief\":{\"type\":\"string\"},\"shot_description\":{\"type\":\"string\",\"description\":\"What is seen and heard\"},\"soundscape\":{\"type\":\"string\"},\"music\":{\"type\":\"string\"},\"prompt_override\":{\"type\":\"string\",\"description\":\"Full H3 prompt; empty = built from the fields\"},\"first_frame\":{\"type\":\"string\",\"description\":\"Absolute picture path or empty\"},\"last_frame\":{\"type\":\"string\"},\"continue_from\":{\"type\":\"string\",\"description\":\"A take's .airh3ctx file or empty\"},\"duration_seconds\":{\"type\":\"number\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"steps\":{\"type\":\"integer\"},\"seed\":{\"type\":\"integer\",\"description\":\"-1 = random\"},\"motion_context_frames\":{\"type\":\"integer\"},\"references\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Absolute picture paths, at most 12\"},\"locked\":{\"type\":\"boolean\"},\"selected_take\":{\"type\":\"integer\",\"description\":\"Take number to use, -1 = none\"}},\"additionalProperties\":false}"
+  "{\"type\":\"object\",\"description\":\"Shot fields to set\",\"properties\":{\"title\":{\"type\":\"string\"},\"brief\":{\"type\":\"string\"},\"shot_description\":{\"type\":\"string\",\"description\":\"What is seen and heard\"},\"soundscape\":{\"type\":\"string\"},\"music\":{\"type\":\"string\"},\"prompt_override\":{\"type\":\"string\",\"description\":\"Full H3 prompt; empty = built from the fields\"},\"regional_transform\":{\"type\":[\"object\",\"null\"],\"description\":\"H3 first/last keyframe bias. Use ConvRot INT8 and Exact attention. Coordinates and timing are fractions from 0 to 1. Null clears it.\",\"properties\":{\"strength\":{\"type\":\"number\",\"minimum\":0},\"left\":{\"type\":\"number\"},\"top\":{\"type\":\"number\"},\"right\":{\"type\":\"number\"},\"bottom\":{\"type\":\"number\"},\"start\":{\"type\":\"number\"},\"end\":{\"type\":\"number\"}},\"additionalProperties\":false},\"first_frame\":{\"type\":\"string\",\"description\":\"Absolute picture path or empty\"},\"last_frame\":{\"type\":\"string\"},\"continue_from\":{\"type\":\"string\",\"description\":\"A take's .airh3ctx file or empty\"},\"duration_seconds\":{\"type\":\"number\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"},\"steps\":{\"type\":\"integer\"},\"seed\":{\"type\":\"integer\",\"description\":\"-1 = random\"},\"motion_context_frames\":{\"type\":\"integer\"},\"references\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Absolute picture paths, at most 12\"},\"locked\":{\"type\":\"boolean\"},\"selected_take\":{\"type\":\"integer\",\"description\":\"Take number to use, -1 = none\"}},\"additionalProperties\":false}"
 }
 
 fn tool_list() -> string effects {alloc} {
@@ -1141,8 +1163,6 @@ fn handle(s: ref<State>, body: str) -> unit effects {alloc, env, fs.meta, fs.rea
 }
 
 pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
-  if system.platform() != "linux" { io.ewrite("This server currently supports Linux\n")
-    return 2 }
   let home: string = match system.home_directory() { some(v) => v, none => string.new(), }
   let program: string = match system.executable_path() { ok(v) => v, err(_) => string.new(), }
   var s: State = State {output_root: string.new(), library: string.new(), jobs: string.new(), takes: string.new(),
@@ -1155,7 +1175,10 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
   var i: u64 = 1
   loop { if i >= view.len(args) { break }
     let flag: str = view.get(args, i)
-    if flag == "--allow-render" { struct.set(s, true, field=allow_render)
+    if flag == "--allow-render" {
+      if system.platform() != "linux" { io.ewrite("The movie render worker launcher requires Linux\n")
+        return 2 }
+      struct.set(s, true, field=allow_render)
       i += 1
       continue }
     if flag == "--test-fixture" { struct.set(s, true, field=fixture)
@@ -1190,15 +1213,14 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
     let guard_found: bool = match files.is_file(str.view(s.gpu_run)) { ok(v) => v, err(_) => false, }
     if not guard_found and not s.fixture { array.push(struct.borrow(s, field=startup), text.concat("GPU guard not found: ", str.view(s.gpu_run))) }
   }
-  var reader: lines.Reader = match lines.open("/dev/stdin", 4194304) { ok(v) => v, err(_) => { io.ewrite("Cannot read stdin\n")
-    return 2 }, }
+  var reader: console.Reader = console.stdin_lines(4194304)
   loop {
-    let record: bytes = match lines.next(reader) { ok(v) => match v { some(b) => b, none => { break }, },
-      err(e) => { io.ewrite(str.view(lines.message(e)))
+    let record: string = match console.read_line(reader,console.FOREVER) {
+      ok(v) => match v { some(b) => b, none => { break }, },
+      err(e) => { io.ewrite(str.view(console.message(e)))
         io.ewrite("\n")
         break }, }
-    let body: str = match str.from_bytes(bytes.view(record)) { some(v) => v, none => { rpc_error("null", -32700, "Invalid UTF-8")
-      continue }, }
+    let body: str = str.view(record)
     if str.len(body) != 0 { handle(s, body) }
   }
   0
