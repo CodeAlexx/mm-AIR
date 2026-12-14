@@ -53,6 +53,8 @@ pub fn main(args:view<str>)->i32
   if movie_mode{
     var shot=movie.snapshot_shot(project,project.selected_shot)
     let frames=movie.output_frames(shot)
+    // The shot's regional keyframe attention, as Queue take passes it (strength 0 = off).
+    struct.set(job,shot.regional_transform,field=regional_transform)
     if struct.borrow(shot,field=continue_from)!=""{
       match generation.enable_motion_context(job,struct.borrow(shot,field=continue_from),shot.motion_context_frames,frames){
         ok(_)=>{},err(problem)=>{io.ewrite(problem)

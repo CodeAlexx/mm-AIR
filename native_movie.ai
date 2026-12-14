@@ -6,6 +6,7 @@ import std.math as math
 import std.path as path
 import "movie_project.ai" as movie
 import std.inference.h3.request as h3
+import std.inference.h3.regional_transform as regional
 
 // Match Movie Maker's routing: continuation, cast/reference, then keyframes.
 pub fn request(project:ref<movie.Project>,index:u64,output:str)->result<h3.Request,string> effects{alloc}{
@@ -28,7 +29,9 @@ pub fn request(project:ref<movie.Project>,index:u64,output:str)->result<h3.Reque
   }}
   var value=h3.request(movie.compile_project_prompt(project,index),model,task,
     h3.profile_creator_20(),h3.projection_convrot_int8(),h3.projection_convrot_int8(),
-    h3.attention_dense_int8(),shot.seed,h3.resolution_custom(),references,output)
+    // Regional keyframe attention adds a BF16 score bias, which only Exact attention carries.
+    if regional.active(shot.regional_transform){h3.attention_exact()}else{h3.attention_dense_int8()},
+    shot.seed,h3.resolution_custom(),references,output)
   match h3.set_geometry(value,shot.width,shot.height,shot.duration){ok(_)=>{},err(problem)=>{var held=problem
     return result.err(h3.describe(held))},}
   match h3.validate(value){ok(_)=>result.ok(value),err(problem)=>{var held=problem
