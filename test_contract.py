@@ -87,8 +87,8 @@ for h3_only in ("gen_h3_core_group", "gen_h3_geometry_group",
 for common in ("gen_seed_group", "gen_output_summary_group", "gen_output_group"):
     assert tree.find(f".//object[@id='{common}']") is not None, common
 
-assert "qwen_image_contract.resolution(qwen_image_resolution_index)" in MAIN.read_text()
-assert "if qwen_image_resolution_index==0" not in MAIN.read_text(), (
+assert "qwen_image_contract.resolution(qwen_image_resolution_index)" in MAIN.read_text(encoding="utf-8")
+assert "if qwen_image_resolution_index==0" not in MAIN.read_text(encoding="utf-8"), (
     "Qwen resolution geometry must come from the AIR model contract")
 
 for frame_picker in ("choose_reference", "choose_last_reference"):
@@ -108,23 +108,23 @@ for drop_target in (
     assert widget.find("./style/class[@name='drop-target']") is not None, (
         f"{drop_target} must accept native file drops")
 
-ui = UI.read_text()
-css = CSS.read_text()
-main = MAIN.read_text()
-generate = GENERATE.read_text()
-h3_deployment = (AIR_ROOT / "stdlib/inference/h3/deployment.ai").read_text()
-character_sheet = CHARACTER_SHEET.read_text()
-character_swap = CHARACTER_SWAP.read_text()
-masked_edit = MASKED_EDIT.read_text()
-masked_runtime = MASKED_RUNTIME.read_text()
-outpaint = OUTPAINT.read_text()
-outpaint_runtime = OUTPAINT_RUNTIME.read_text()
-prompt_lab = PROMPT_LAB.read_text()
-auto_mask = AUTO_MASK.read_text()
-sam3_native = SAM3_NATIVE.read_text()
-sam3_exports = SAM3_EXPORTS.read_text()
-movie_project = MOVIE_PROJECT.read_text()
-sam3_cmake = SAM3_CMAKE.read_text()
+ui = UI.read_text(encoding="utf-8")
+css = CSS.read_text(encoding="utf-8")
+main = MAIN.read_text(encoding="utf-8")
+generate = GENERATE.read_text(encoding="utf-8")
+h3_deployment = (AIR_ROOT / "stdlib/inference/h3/deployment.ai").read_text(encoding="utf-8")
+character_sheet = CHARACTER_SHEET.read_text(encoding="utf-8")
+character_swap = CHARACTER_SWAP.read_text(encoding="utf-8")
+masked_edit = MASKED_EDIT.read_text(encoding="utf-8")
+masked_runtime = MASKED_RUNTIME.read_text(encoding="utf-8")
+outpaint = OUTPAINT.read_text(encoding="utf-8")
+outpaint_runtime = OUTPAINT_RUNTIME.read_text(encoding="utf-8")
+prompt_lab = PROMPT_LAB.read_text(encoding="utf-8")
+auto_mask = AUTO_MASK.read_text(encoding="utf-8")
+sam3_native = SAM3_NATIVE.read_text(encoding="utf-8")
+sam3_exports = SAM3_EXPORTS.read_text(encoding="utf-8")
+movie_project = MOVIE_PROJECT.read_text(encoding="utf-8")
+sam3_cmake = SAM3_CMAKE.read_text(encoding="utf-8")
 
 assert "PNG / JPEG / WebP" in ui
 assert "Add images or videos (or drop them here)" in ui
@@ -193,7 +193,7 @@ assert tree.find(".//object[@id='gen_text_key_strength']") is not None
 for row in (44, 45):
     assert tree.find(f".//object[@id='settings_path_{row}']") is not None
     assert tree.find(f".//object[@id='settings_browse_{row}']") is not None
-assert 'parameters.encode_h3_text(request,generate_loras,text_key_request,text_key_strength)' in main
+assert 'parameters.encode_h3_refined(request,generate_loras,text_key_request,text_key_strength,' in main
 # H3-Image reference pack: no pack chosen at first, strength 1, Clear and Strength unusable until a pack is chosen.
 assert tree.find(".//object[@id='gen_h3image_pack_group_expander']/property[@name='label']").text == "Reference pack"
 assert tree.find(".//object[@id='gen_h3image_pack_name']/property[@name='label']").text == "None"
@@ -206,7 +206,7 @@ assert pack_strength.find("property[@name='value']").text == "1"
 assert 'struct.set(request,generate_pack_strength,field=pack_strength)' in main
 assert tree.find(".//object[@id='gen_h3image_pack_make']/property[@name='label']").text == "Make from pictures"
 assert 'task.spawn(work,fn=h3image.make_pack)' in main
-assert 'array.push(form.packs,wanted)' in (ROOT / "h3image.ai").read_text()
+assert 'array.push(form.packs,wanted)' in (ROOT / "h3image.ai").read_text(encoding="utf-8")
 assert 'generation.enable_text_key(job, text_key_strength)' in main
 assert 'generation.schedule_of(h3_presets, request.profile)' in main
 
@@ -266,11 +266,11 @@ assert 'video_decoder_aux_checkpoint: under(d, struct.borrow(l, field=video_deco
 # scripts, listed in tests/hand-run.txt, which also says what every hand-run program needs.
 # No test can sit in the repository unseen by any check.
 import json
-project = json.loads(PROJECT.read_text())
+project = json.loads(PROJECT.read_text(encoding="utf-8"))
 declared = {entry["entry"] for kind in project["targets"].values() for entry in kind}
 for entry in sorted(declared):
     assert (ROOT / entry).is_file(), f"air.project.json names a missing file: {entry}"
-hand_run = [line.split("|")[0].strip() for line in HAND_RUN.read_text().splitlines()
+hand_run = [line.split("|")[0].strip() for line in HAND_RUN.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.startswith("#")]
 assert len(hand_run) == len(set(hand_run)), "tests/hand-run.txt lists a file twice"
 for name in hand_run:
@@ -322,9 +322,9 @@ for required in (
 
 assert [item.text for item in tree.findall(".//object[@id='gen_model_list']/items/item")] == [
     "MiniMax H3 Base", "MiniMax H3 Reference", "Krea 2 Turbo", "Qwen-Image-2.1",
-    "MOSS-Image Base", "MOSS-Image SFT", "Fibo 2.0", "MiniMax H3-Image", "P-H3-Image"]
+    "MOSS-Image Base", "MOSS-Image SFT", "Fibo 2.0", "MiniMax H3-Image", "P-H3-Image", "Ideogram 4.6"]
 assert [item.text for item in tree.findall(".//object[@id='qwen_edit_model_list']/items/item")] == [
-    "Qwen-Image-2.1", "Fibo 2.0 Edit Turbo", "MiniMax H3-Image", "P-H3-Image", "Fibo 2.0 Edit Turbo INT8"]
+    "Qwen-Image-2.1", "Fibo 2.0 Edit Turbo", "MiniMax H3-Image", "P-H3-Image", "Fibo 2.0 Edit Turbo INT8", "Ideogram 4.6"]
 assert [item.text for item in tree.findall(".//object[@id='h3_resolution_list']/items/item")] == [
     "16:9 · 1344×768", "21:9 · 1536×672", "4:3 · 1024×768",
     "1:1 · 768×768", "3:4 · 768×1024", "9:16 · 768×1344",
@@ -335,7 +335,7 @@ assert [item.text for item in tree.findall(".//object[@id='seedvr2_method_list']
 assert tree.findtext(".//object[@id='gen_seedvr2_method']/property[@name='model']") == "seedvr2_method_list"
 
 # The selected index controls the media family and scale of an automatic restore.
-kandinsky = ''.join((ROOT / "kandinsky_post.ai").read_text().split())
+kandinsky = ''.join((ROOT / "kandinsky_post.ai").read_text(encoding="utf-8").split())
 for rule in (
     "first_method()->u32 effects {} { 5 }",
     "video_method(method:u32)->bool effects {} { method==5 or method==6 }",
@@ -496,7 +496,7 @@ assert 'pub fn stitch(project:ref<Project>' in movie_project
 assert 'pub fn effective_references' in movie_project
 assert 'pub fn create_continuation' in movie_project
 assert 'chain_link.context_for' in movie_project
-assert '".airh3ctx"' in (ROOT / "h3_chain_link.ai").read_text()
+assert '".airh3ctx"' in (ROOT / "h3_chain_link.ai").read_text(encoding="utf-8")
 assert 'generation.enable_motion_context' in main
 assert 'generation.enable_drift_control' in main
 assert 'movie.record_take_at' in main
