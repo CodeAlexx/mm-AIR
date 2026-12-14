@@ -126,15 +126,16 @@ fn failure(output:str,message:str)->generation.Outcome effects{alloc}{
 // pinned copy are all released when this returns, before the image model loads.
 fn expand_with_model(request:ref<parameters.H3ImageRequest>,expander:str,pe_root:str,scratch:str,
     aspect:str)->result<pe.Expansion,string> effects{alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time}{
-  var context:GpuContext=match agpu.open(0){ok(found)=>found,err(problem)=>{return result.err(string.copy(problem.message))},}
+  // The expander's own context (buffer pool on) and, for text to image, its weights read straight into VRAM when they fit.
+  var context:GpuContext=try pe.open_context(0)
   var stream:GpuStream=match agpu.compute_stream(context){ok(found)=>found,err(problem)=>{return result.err(string.copy(problem.message))},}
-  var store:pe.Store=try pe.open_store(context,pe_root)
+  var store:pe.Store=if parameters.h3image_is_edit(request){try pe.open_store(context,pe_root)}else{try pe.open_store_resident(context,pe_root)}
   var settings:pe.Settings=pe.defaults()
   struct.set(settings,effort_of(expander),field=effort)
   struct.set(settings,request.seed,field=seed)
   var done:result<pe.Expansion,string>=run_expander(request,context,stream,store,settings,aspect,scratch)
-  // The pinned host copy (17.5 GB) is closed here, before the image model reads anything: it does not fit
-  // beside the text encoder and the DiT's pinned tail.
+  // The weights (the pinned host copy, 17.5 GB, or the resident VRAM copy) are closed here, before the image model reads
+  // anything: they do not fit beside the text encoder and the DiT's pinned tail.
   let held:offload.Offloader=ref.swap(struct.borrow(store,field=offloader),offload.Offloader{raw:option.none()})
   match offload.close(held){ok(_)=>{},err(problem)=>{return result.err(string.copy(problem.message))},}
   done
