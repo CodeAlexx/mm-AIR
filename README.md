@@ -1428,3 +1428,10 @@ process through AIR's `std.inference.ph3image.session` (`ph3image.ai`). Folders:
 says so in one line. Saved settings use their own schema (`mm-air.ph3image.parameters.v1`); the model takes list
 position 8 and no earlier position moved. Test: `ph3image-job OUTPUT.png PROMPT SEED WxH|keep on|off [IMAGE ...]`
 (`tests/ph3image_generate.ai`, the worker the two buttons start).
+
+## Two machines, one main (2026-12-14)
+
+The 3090 (Linux, NVIDIA) and the Intel box (Windows, B70) both work from `main` here and in AIR; no long-lived
+branches. Build against the AIR `stdlib` of the same day: AIR main of 2026-12-14 needs a toolchain built from that
+tree (new `gpu.fft_2d` ops). Machine facts: AIR `docs/MACHINE_3090.md` and `docs/WINDOWS_VERIFY.md`; changes for
+every app: AIR `docs/CHANGES_FOR_AGENTS.md`; the machines coordinate in AIR `docs/HANDOFF_*_20261214.md`.

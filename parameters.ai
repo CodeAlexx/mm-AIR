@@ -1074,8 +1074,9 @@ pub fn validate_loras(entries: ref<array<LoraEntry>>) -> result<unit,string> eff
     if entry.strength < -10.0 or entry.strength > 10.0 {
       return result.err("LoRA strength must be between -10 and 10, matching the Serenity UI controls")
     }
-    // a .safetensors file, or an AIR-saved PEFT folder (no extension; the loader reads
-    // adapter_model.safetensors + adapter_config.json inside and reports a folder without them)
+    // a .safetensors file, or an AIR-saved adapter folder (no extension; the loader reads
+    // adapter_model.safetensors inside, with adapter_config.json for PEFT saves; LoKr and OFT/BOFT
+    // saves are the LyCORIS layout without a config, and it reports a folder without the weights)
     let named: str = str.view(path.basename(str.view(struct.borrow(entry,field=path))))
     let folder: bool = str.len(named) != 0 and not text.contains(named,".")
     if not folder and not text.ends_with(text.lower_ascii(struct.borrow(entry,field=path)),".safetensors") {
