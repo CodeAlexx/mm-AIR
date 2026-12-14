@@ -78,8 +78,22 @@ Claude Code registration (`~/.claude.json`, `mcpServers`):
 path directly inside it. Shot `fields`: `title`, `brief`, `shot_description`, `soundscape`,
 `music`, `prompt_override`, `first_frame`, `last_frame`, `continue_from`, `duration_seconds`,
 `width`, `height`, `steps`, `seed` (-1 random), `motion_context_frames`, `references`, `locked`,
-`selected_take`. Unknown fields, missing pictures, sizes H3 cannot render and paths outside the
+`selected_take`, `regional_transform`. Unknown fields, missing pictures, sizes H3 cannot render and paths outside the
 library are refused before anything is written.
+
+### Regional Transform
+
+Set `first_frame` and `last_frame` on one shot, then include `regional_transform` in its fields.
+Coordinates are fractions of the output frame measured from the upper-left corner.
+Timing is measured as a fraction of the shot.
+
+```json
+{"regional_transform":{"strength":1.65,"left":0.13,"top":0.03,"right":0.87,"bottom":0.95,"start":0.15,"end":0.8}}
+```
+
+Choose `transformer_projection: "convrot_i8"` and `attention: "exact"` when calling `movie_render`.
+The shot uses one sampling window and the two keyframes. Cast references and continuation use other layouts.
+Use strength zero or `null` to clear the effect. New shots start with it disabled.
 
 ## Rendering
 
@@ -119,7 +133,9 @@ the takes written by the render. Like the window, saving rewrites the file in it
 
 ## Limits
 
-- Linux only (the worker launch uses `/bin/sh`, `setsid` and the GPU guard scripts).
+- Project tools work through stdio on Windows and Linux. The render worker launcher requires Linux
+  for `/bin/sh`, `setsid`, and the GPU guard scripts. Open a saved MCP shot in MM-Air on Windows
+  and use **Queue take** to render it there.
 - No post-processing (Restore / Upscale), no generate-history entries, no Endless chains, no
   character editing; shots are added at the end (no reordering).
 - `movie_stop now` loses the shot being rendered (H3 has no mid-shot cancel); `after_shot` keeps it.

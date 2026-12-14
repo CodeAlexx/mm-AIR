@@ -3,6 +3,8 @@
 // process, HTTP boundary, Python runtime, or C++ model adapter.
 module app.mm_air.generate
 
+import std.inference.h3.regional_transform as regional
+
 import std.channel as channel
 import std.compute_offload as offload
 import std.draw as draw
@@ -593,6 +595,7 @@ pub type Job = struct {
   conditioner_projection: session.Projection,
   transformer_projection: session.Projection,
   attention: session.Attention,
+  regional_transform: regional.Config,
   seedvr2_enabled:bool,
   seedvr2_settings:seedvr2_post.Settings,
   seedvr2_final_output:string,
@@ -857,6 +860,7 @@ pub fn job_loras(configuration: ref<Configuration>, prompt: str,
     schedule_kind: schedule_kind,
     conditioner_projection: conditioner_projection,
     transformer_projection: bounded_transformer_projection, attention: attention,
+    regional_transform: regional.Config {},
     seedvr2_enabled:false,
     seedvr2_settings:seedvr2_post.settings(0,0,0,0,true,0,0,0),
     seedvr2_final_output:string.new(),
@@ -2031,6 +2035,13 @@ fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
   let manifests: string = text.copy(
     str.view(struct.borrow(job, field=manifest_root)))
   let output_path: string = text.copy(str.view(struct.borrow(job, field=output)))
+  match session.validate_regional_transform(job.regional_transform,job.task,job.transformer_projection,job.attention) {
+    ok(_) => {},
+    err(message) => { return outcome(false,str.view(output_path),str.view(message)) },
+  }
+  if regional.active(job.regional_transform) and job.window_frames < job.geometry.frames {
+    return outcome(false,str.view(output_path),"Regional Transform needs one window covering the shot")
+  }
   if (job.model == session.Model.Reference) !=
      (job.task == session.Task.Ref2VA) {
     return outcome(false, str.view(output_path),
@@ -2164,6 +2175,7 @@ fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
     err(problem) => { clean_scratch(str.view(scratch))
       return outcome(false, str.view(output_path), str.view(problem)) },
   }
+  struct.set(sources,job.regional_transform,field=regional_transform)
 
   var context: GpuContext = match agpu.open(0) {
     ok(value) => value,

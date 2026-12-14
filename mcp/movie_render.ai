@@ -212,6 +212,7 @@ fn render_shot(configuration: ref<option<generation.Configuration>>, r: ref<stor
   var job: generation.Job = generation.job_loras(config, str.view(prompt), model, task_kind, request.geometry,
     copy_paths(references), [], str.view(output), loras, character_sheet.off(), "", seed, r.evaluations,
     p.conditioner, p.transformer, p.attention, channel.ticket(receiver), p.schedule, p.sampler)
+  struct.set(job,shot.regional_transform,field=regional_transform)
   generation.set_windows(job, 124, 22, false, false)
   if str.len(str.view(continue_from)) != 0 {
     match generation.enable_motion_context(job, str.view(continue_from), shot.motion_context_frames, movie.output_frames(shot)) {

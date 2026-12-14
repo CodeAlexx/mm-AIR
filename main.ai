@@ -8621,6 +8621,10 @@ pub fn main(args: view<str>) -> i32
                     transformer_projection, attention, channel.ticket(receiver),
                     if h3.exponential(h3_presets, request.profile) {h3_session.Schedule.Exponential} else {h3_session.Schedule.Simple},
                     h3.sampler(h3_presets, request.profile))
+                  if id == "queue_take" {
+                    var shot: movie.Shot = movie.snapshot_shot(movie_state,movie_state.selected_shot)
+                    struct.set(job,shot.regional_transform,field=regional_transform)
+                  }
                   // A swap source clip only supplies motion and scene, so encode
                   // it at the output resolution rather than the 768p canvas.
                   if swap and not masked {
