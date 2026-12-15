@@ -4297,10 +4297,13 @@ pub fn main(args: view<str>) -> i32
             err(problem) => { result_code = fail(problem)
               break },
           } }
-          let kind: string = desk.field(event, "event")
+          // Enter in the Prompt Lab message box (send-on-enter) is the Send button; Shift+Enter is a new line.
+          let enter_sends: bool = desk.field(event,"event") == "activate" and desk.field(event,"id") == "prompt_input"
+          if enter_sends { prompt_instruction = desk.field(event,"value") }
+          let kind: string = if enter_sends {string.copy("action")} else {desk.field(event, "event")}
           // The Linux helper reports a text view by its own id; Movie's text views are
           // named <buffer>_view, so their edits reach the handlers keyed by the buffer id.
-          let raw_id: string = desk.field(event, "id")
+          let raw_id: string = if enter_sends {string.copy("prompt_run")} else {desk.field(event, "id")}
           let id: string = if text.ends_with(str.view(raw_id),"_view"){
             text.replace(str.view(raw_id),"_view","_buffer")}
             // Seed shows twice (left panel and under the prompt): one seed
@@ -5352,6 +5355,7 @@ pub fn main(args: view<str>) -> i32
             if id == "nav_control" { select_mode(session, "control")
               continue }
             if id == "nav_prompt" { select_mode(session, "prompt")
+              let _ = desk.focus(session,"prompt_input")
               continue }
             if id == "nav_chop" { select_mode(session, "chop")
               continue }
@@ -8417,7 +8421,7 @@ pub fn main(args: view<str>) -> i32
             }
             if id == "prompt_run" or id == "prompt_write" or id == "prompt_expand" or
                id == "prompt_shorten" or id == "prompt_cinematic" or
-               id == "prompt_shot_list" {
+               id == "prompt_shot_list" or id == "prompt_describe" or id == "prompt_compare" {
               if array.len(prompt_jobs) != 0 {
                 prompt_say(session,"A Qwen request is already running · wait for it or press Cancel")
                 continue
@@ -8426,10 +8430,32 @@ pub fn main(args: view<str>) -> i32
                 prompt_say(session,"Not started: a generation is running on the GPU · Qwen starts after it finishes")
                 continue
               }
-              let talking: bool = prompt_talk and id == "prompt_run"
+              let talking: bool = (prompt_talk and id == "prompt_run") or id == "prompt_describe" or
+                id == "prompt_compare"
               var sent_instruction = string.copy(str.view(prompt_instruction))
               if id == "prompt_write" {
                 sent_instruction = prompt_lab.write_instruction(str.view(prompt_instruction))
+              }
+              if id == "prompt_describe" {
+                if array.len(struct.borrow(prompt_state,field=attachments)) == 0 {
+                  prompt_say(session,"Not started: add a picture first (＋ Image / video)")
+                  continue
+                }
+                sent_instruction = prompt_lab.describe_instruction(str.view(prompt_instruction))
+              }
+              if id == "prompt_compare" {
+                if str.len(str.view(selected_result)) == 0 {
+                  prompt_say(session,"Not started: select a render in Generate first")
+                  continue
+                }
+                let render_kind = match media.inspect(str.view(selected_result),68719476736) {
+                  ok(info) => if info.kind == media.Kind.Video {prompt_types.AttachmentKind.Video}
+                    else {prompt_types.AttachmentKind.Image},
+                  err(_) => prompt_types.AttachmentKind.Image,
+                }
+                prompt_session.attach(prompt_state,str.view(selected_result),render_kind)
+                sent_instruction = prompt_lab.compare_instruction(str.view(prompt_instruction),
+                  struct.borrow(prompt_state,field=current_result))
               }
               if str.len(str.view(sent_instruction)) == 0 {
                 prompt_say(session,"Not started: type a message first")
@@ -8486,6 +8512,7 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_bool(session,"prompt_run","sensitive",false)
               let _ = desk.set_bool(session,"prompt_write","sensitive",false)
               let _ = desk.set_bool(session,"prompt_cancel","sensitive",true)
+              let _ = desk.focus(session,"prompt_input")
               let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _ = desk.set_text(session,"prompt_metrics","Checking VRAM and loading one AIR model")
               prompt_say(session,str.view(text.concat("Running ",text.concat(

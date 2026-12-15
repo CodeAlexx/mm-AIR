@@ -516,3 +516,23 @@ pub fn ask(job:AskJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,
   let _=files.remove(str.view(request_path))
   failure("Qwen did not answer within an hour")
 }
+
+fn also(typed: str) -> string effects {alloc} {
+  if str.len(typed) == 0 { return string.new() }
+  text.concat("\n\nAlso: ",typed)
+}
+
+pub fn describe_instruction(typed: str) -> string effects {alloc} {
+  text.concat("Describe what you see in the attached pictures in plain words: the subject and any people (face, hair, body, clothing, pose, expression), the setting, the light, the colours, the camera angle and framing, and the mood. Keep it short. Then ask me what I want to keep and what I want to change.",
+    str.view(also(typed)))
+}
+
+pub fn compare_instruction(typed: str, workprint: str) -> string effects {alloc} {
+  var base = string.copy("The last attachment is the render I made. Compare it with the idea we talked about")
+  if str.len(workprint) != 0 { base = text.concat(str.view(base)," and with the prompt it was made from") }
+  base = text.concat(str.view(base),". Say briefly what matches, then list what is off (subject, face, pose, clothing, setting, light, colour, framing, mood), most important first, and for each one the exact words to add, remove or change in the prompt.")
+  if str.len(workprint) != 0 {
+    base = text.concat(str.view(base),str.view(text.concat("\n\nThe prompt:\n",workprint)))
+  }
+  text.concat(str.view(base),str.view(also(typed)))
+}

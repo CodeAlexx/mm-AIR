@@ -527,3 +527,11 @@ for token in ("#16181b", "#1c1f23", "#23272c", "#30353b", "#e3e5e8", "#6f94c8"):
     assert token in css, token
 
 print("MM-AIR desktop contract: native Generate/Edit/Movie workflows, unique IDs, source palette PASS")
+
+# Prompt Lab helpers: Enter sends (Shift+Enter new line), Describe what you see, Compare my render.
+assert tree.find(".//object[@id='prompt_input']/style/class[@name='send-on-enter']") is not None
+for _helper in ("prompt_describe", "prompt_compare"):
+    assert tree.find(f".//object[@id='{_helper}']") is not None, _helper
+    assert f'id == "{_helper}"' in main, _helper
+assert 'enter_sends' in main and 'string.copy("prompt_run")' in main
+print("MM-AIR Prompt Lab Enter/Describe/Compare contract PASS")

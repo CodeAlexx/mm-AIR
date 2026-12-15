@@ -2,6 +2,7 @@ module app.mm_air.tests.prompt_resident_probe
 // Kept-loaded Qwen check (GPU): the reply of the kept-loaded worker (serve/ask) to a greedy request must equal
 // run()'s reply to the same request, token for token; then a follow-up turn on the open model. Prints the times.
 //   prompt-resident-probe MANIFEST_DIRECTORY MODEL_INDEX(0 4B, 1 8B, 2 32B) WORK_FOLDER
+//   prompt-resident-probe MANIFEST_DIRECTORY MODEL_INDEX WORK_FOLDER RENDER_PICTURE   (Compare my render only)
 import "../prompt_lab.ai" as lab
 import "../.air/deps/prompt/types.ai" as prompt
 import std.files as files
@@ -18,8 +19,35 @@ fn greedy(model:prompt.ModelChoice,instruction:str,turns:array<prompt.Turn> own)
   request
 }
 
+// Compare my render: the render attached as the last picture, the conversation's prompt in the instruction.
+fn compare(args:view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,thread,time} {
+  let model=lab.model(match text.parse_u64(view.get(args,2)) {some(v)=>{let n:u32=cast.sat(v)
+    n},none=>1,})
+  let folder=string.copy(view.get(args,3))
+  let _=files.mkdirs(str.view(folder))
+  let wanted="A lighthouse on a cliff in a violent storm at night: heavy rain, huge waves crashing on the rocks, lightning in the sky, the beam cutting through the rain."
+  var turns:array<prompt.Turn>=[prompt.turn(prompt.Role.User,"I want a lighthouse in a violent storm with rain, crashing waves and lightning.")]
+  var request=prompt.request(model,prompt.Task.Prompt,prompt.Transform.None,str.view(lab.compare_instruction("",wanted)),turns,
+    [prompt.attachment(view.get(args,4),prompt.AttachmentKind.Image,1)])
+  struct.set(request,lab.talk_system(),field=system)
+  var ok=false
+  task.scope {
+    var worker=task.spawn(lab.ServeJob {model:model,manifest_directory:string.copy(view.get(args,1)),
+      folder:string.copy(str.view(folder)),idle_seconds:600,after:string.new()},fn=lab.serve)
+    let started=time.monotonic_ns()
+    var answer=lab.ask(lab.AskJob {request:request,folder:string.copy(str.view(folder))})
+    io.write(text.concat("compare_seconds=",text.concat(str.view(seconds(started)),"\n")))
+    io.write(text.concat("compare_reply=",text.concat(struct.borrow(answer,field=response),"\n")))
+    let _=files.write_text(str.view(path.join(str.view(folder),"release")),"release")
+    let _=task.join(worker)
+    ok=answer.succeeded
+  }
+  if ok {0} else {1}
+}
+
 pub fn main(args:view<str>) -> i32
     effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,thread,time} {
+  if view.len(args)==5 { return compare(args) }
   if view.len(args)!=4 {
     io.ewrite("usage: prompt-resident-probe MANIFEST_DIRECTORY MODEL_INDEX WORK_FOLDER\n")
     return 2
