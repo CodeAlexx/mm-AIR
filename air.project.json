@@ -235,7 +235,11 @@
       },
       {
         "name": "masked-runtime",
-        "entry": "tests/masked_runtime.ai"
+        "entry": "tests/masked_runtime.ai",
+        "requires": {
+          "gpu": true
+        },
+        "missing": "skip"
       },
       {
         "name": "swap-masks",
@@ -247,7 +251,11 @@
       },
       {
         "name": "video-outpaint-runtime",
-        "entry": "tests/outpaint_runtime.ai"
+        "entry": "tests/outpaint_runtime.ai",
+        "requires": {
+          "gpu": true
+        },
+        "missing": "skip"
       },
       {
         "name": "video-repair-runtime",
