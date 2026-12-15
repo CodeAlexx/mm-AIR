@@ -144,12 +144,37 @@ fn show_prompt_session(session: ref<desk.Session>, state: ref<prompt_session.Ses
   ()
 }
 
-fn show_prompt_model(session: ref<desk.Session>, index: u32)
+// The Qwen choices (official sizes, then other Qwen3-VL folders) into both model drop-downs.
+fn show_prompt_models(session: ref<desk.Session>, entries: ref<array<prompt_lab.Entry>>, index: u32)
+    -> unit effects {alloc,net,time} {
+  var k: u64 = 0
+  loop {
+    if k >= 2 { break }
+    var command = desk.command("items", if k == 0 {"prompt_model"} else {"gen_swap_qwen_model"})
+    codec.key(command, "items")
+    codec.begin_array(command)
+    var i: u64 = 0
+    loop {
+      if i >= array.len(entries) { break }
+      codec.begin_object(command)
+      codec.field_text(command, "key", string.from_int(i))
+      codec.field_text(command, "label", str.view(struct.borrow(array.borrow(entries,i),field=label)))
+      codec.end_object(command)
+      i = i + 1
+    }
+    codec.end_array(command)
+    codec.field_u64(command, "selected", cast.wrap(index))
+    let _ = desk.submit(session, command)
+    k = k + 1
+  }
+  ()
+}
+
+fn show_prompt_model(session: ref<desk.Session>, entries: ref<array<prompt_lab.Entry>>, index: u32)
     -> unit effects {alloc,env,fs.meta,fs.read,net,time} {
-  let selected = prompt_lab.model(index)
-  var availability = prompt_lab.discover(selected)
-  let _ = desk.set_text(session,"prompt_model_badge",
-    if index == 0 {"Qwen3-VL 4B"} else if index == 1 {"Qwen3-VL 8B"} else {"Qwen3-VL 32B"})
+  let selected = prompt_lab.entry_model(entries,index)
+  var availability = prompt_lab.discover_in(selected,str.view(prompt_lab.entry_directory(entries,index)))
+  let _ = desk.set_text(session,"prompt_model_badge",str.view(prompt_lab.entry_label(entries,index)))
   var status = if availability.available {
     string.copy(struct.borrow(availability,field=strategy))
   } else { string.copy(struct.borrow(availability,field=reason)) }
@@ -2473,6 +2498,7 @@ pub fn main(args: view<str>) -> i32
   // Talk on: Send chats with Qwen (replies stay in the conversation); Write the prompt fills Current workprint.
   var prompt_talk: bool = true
   var prompt_model_index: u32 = 0
+  var prompt_entries: array<prompt_lab.Entry> = prompt_lab.entries()
   var prompt_task_index: u32 = 0
   var prompt_transform: prompt_types.Transform = prompt_types.Transform.ExpandH3
   var prompt_total_seconds:f64=60.0
@@ -2545,6 +2571,7 @@ pub fn main(args: view<str>) -> i32
     var prompt_workers: array<task<prompt_lab.Outcome>> = array.new()
     var prompt_worker_folder: string = string.new()
     var prompt_worker_model: prompt_types.ModelChoice = prompt_types.ModelChoice.Qwen3VL4B
+    var prompt_worker_directory: string = string.new()
     var prompt_worker_serial: u64 = 0
     var prompt_other_gpu: u64 = 0
     var auto_mask_jobs:array<task<auto_mask.Outcome>> = array.new()
@@ -2624,7 +2651,8 @@ pub fn main(args: view<str>) -> i32
         show_gallery_items(session,safe,history_newest,"gen_history",history)
         let _ = desk.picture(session,"gen_history_order",str.view(history_arrow_down))
         show_prompt_session(session,prompt_state)
-        show_prompt_model(session,prompt_model_index)
+        show_prompt_models(session,prompt_entries,prompt_model_index)
+        show_prompt_model(session,prompt_entries,prompt_model_index)
         show_movie(session,safe,movie_state)
         show_movie_runtime_policy(session,profile_index,conditioner_projection_index,
           transformer_projection_index,attention_index)
@@ -2670,7 +2698,9 @@ pub fn main(args: view<str>) -> i32
           }
           if array.len(prompt_pending) != 0 {
             let wanted: prompt_types.ModelChoice = array.borrow(prompt_pending,0).request.model
-            if array.len(prompt_workers) != 0 and (wanted != prompt_worker_model or str.len(str.view(prompt_worker_folder)) == 0) {
+            let wanted_directory = prompt_lab.entry_directory(prompt_entries,prompt_model_index)
+            if array.len(prompt_workers) != 0 and (wanted != prompt_worker_model or
+                str.view(wanted_directory) != str.view(prompt_worker_directory) or str.len(str.view(prompt_worker_folder)) == 0) {
               // Another model was chosen (or this worker is closing): it closes first; the request waits.
               if str.len(str.view(prompt_worker_folder)) != 0 {
                 let _ = files.write_text(str.view(path.join(str.view(prompt_worker_folder),"release")),"release")
@@ -2684,7 +2714,9 @@ pub fn main(args: view<str>) -> i32
                   str.view(string.from_int(prompt_worker_serial)))))))))
                 let _ = files.mkdirs(str.view(prompt_worker_folder))
                 prompt_worker_model = wanted
+                prompt_worker_directory = string.copy(str.view(wanted_directory))
                 array.push(prompt_workers,task.spawn(prompt_lab.ServeJob {model:wanted,
+                  model_directory:string.copy(str.view(wanted_directory)),
                   manifest_directory:string.copy(str.view(prompt_manifest_directory)),
                   folder:string.copy(str.view(prompt_worker_folder)),idle_seconds:900,after:string.new()},
                   fn=prompt_lab.serve))
@@ -4060,7 +4092,7 @@ pub fn main(args: view<str>) -> i32
                   let removed=result.is_ok(files.remove(str.view(prompt_cancel_path)))
                   prompt_cancel_path=string.new()
                 }
-                show_prompt_model(session,prompt_model_index)
+                show_prompt_model(session,prompt_entries,prompt_model_index)
                 // Only Prompt Lab conversations keep Qwen loaded; flows that hand over to a picture or video
                 // job (Director, swap, edit prompts) free it right away.
                 if prompt_target != 0 and prompt_target != 5 and str.len(str.view(prompt_worker_folder)) != 0 {
@@ -5911,18 +5943,18 @@ pub fn main(args: view<str>) -> i32
             if id == "prompt_model" {
               prompt_model_index = cast.sat(desk.number(event,"value"))
               let _ = ref.swap(struct.borrow(prompt_state,field=model),
-                prompt_lab.model(prompt_model_index))
+                prompt_lab.entry_model(prompt_entries,prompt_model_index))
               let _ = desk.set_number(session,"gen_swap_qwen_model","selected",
                 cast.float(prompt_model_index))
-              show_prompt_model(session,prompt_model_index)
+              show_prompt_model(session,prompt_entries,prompt_model_index)
             }
             if id == "gen_swap_qwen_model" {
               prompt_model_index = cast.sat(desk.number(event,"value"))
               let _ = ref.swap(struct.borrow(prompt_state,field=model),
-                prompt_lab.model(prompt_model_index))
+                prompt_lab.entry_model(prompt_entries,prompt_model_index))
               let _ = desk.set_number(session,"prompt_model","selected",
                 cast.float(prompt_model_index))
-              show_prompt_model(session,prompt_model_index)
+              show_prompt_model(session,prompt_entries,prompt_model_index)
             }
             if id == "prompt_task" {
               prompt_task_index = cast.sat(desk.number(event,"value"))
@@ -6685,7 +6717,7 @@ pub fn main(args: view<str>) -> i32
                 match prompt_lab.manifest_directory(bindir){
                   ok(value)=>{prompt_manifest_directory=value},
                   err(problem)=>{let _=desk.set_text(session,"settings_status",problem)},}
-                if array.len(prompt_jobs)==0 {show_prompt_model(session,prompt_model_index)}
+                if array.len(prompt_jobs)==0 {show_prompt_model(session,prompt_entries,prompt_model_index)}
                 match runtime_config.value("MM_AIR_OUTPUT_ROOT"){
                   ok(value)=>match value{some(folder)=>{
                     output_directory=if str.len(str.view(text.trim(str.view(folder))))==0 {string.copy(str.view(home_output))} else {path.normalize(folder)}
@@ -7884,8 +7916,8 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_text(session,"gen_swap_status","Wait for the active Qwen/H3 request to finish")
                   continue
                 }
-                let described_model = prompt_lab.model(prompt_model_index)
-                var described_availability = prompt_lab.discover(described_model)
+                let described_model = prompt_lab.entry_model(prompt_entries,prompt_model_index)
+                var described_availability = prompt_lab.discover_in(described_model,str.view(prompt_lab.entry_directory(prompt_entries,prompt_model_index)))
                 if not described_availability.available {
                   let _ = desk.set_text(session,"gen_swap_status",
                     struct.borrow(described_availability,field=reason))
@@ -7959,8 +7991,8 @@ pub fn main(args: view<str>) -> i32
                   "Masked Character Swap requires an authored mask before Build Prompt")
                 continue
               }
-              let selected_model = prompt_lab.model(prompt_model_index)
-              var availability = prompt_lab.discover(selected_model)
+              let selected_model = prompt_lab.entry_model(prompt_entries,prompt_model_index)
+              var availability = prompt_lab.discover_in(selected_model,str.view(prompt_lab.entry_directory(prompt_entries,prompt_model_index)))
               if not availability.available {
                 let _ = desk.set_text(session,"gen_swap_status",
                   struct.borrow(availability,field=reason))
@@ -8035,8 +8067,8 @@ pub fn main(args: view<str>) -> i32
                   "Choose or draw an authored mask; Qwen analysis does not create one silently")
                 continue
               }
-              let selected_model=prompt_lab.model(prompt_model_index)
-              var availability=prompt_lab.discover(selected_model)
+              let selected_model=prompt_lab.entry_model(prompt_entries,prompt_model_index)
+              var availability=prompt_lab.discover_in(selected_model,str.view(prompt_lab.entry_directory(prompt_entries,prompt_model_index)))
               if not availability.available {
                 let _=desk.set_text(session,"edit_status",struct.borrow(availability,field=reason))
                 continue
@@ -8097,7 +8129,7 @@ pub fn main(args: view<str>) -> i32
                   "Build the Character Swap prompt before sending it")
                 continue
               }
-              prompt_state = prompt_session.create(prompt_lab.model(prompt_model_index))
+              prompt_state = prompt_session.create(prompt_lab.entry_model(prompt_entries,prompt_model_index))
               let _ = ref.swap(struct.borrow(prompt_state,field=task),
                 prompt_types.Task.CharacterSwap)
               prompt_session.attach(prompt_state,str.view(swap_source_video),
@@ -8134,7 +8166,7 @@ pub fn main(args: view<str>) -> i32
               continue
             }
             if id == "prompt_new_session" {
-              prompt_state = prompt_session.create(prompt_lab.model(prompt_model_index))
+              prompt_state = prompt_session.create(prompt_lab.entry_model(prompt_entries,prompt_model_index))
               let _ = ref.swap(struct.borrow(prompt_state,field=task),
                 prompt_lab.task(prompt_task_index))
               prompt_instruction = string.new()
@@ -8330,7 +8362,7 @@ pub fn main(args: view<str>) -> i32
               let _=desk.set_number(session,"prompt_task","selected",7.0)
               let _=desk.set_text(session,"prompt_input_buffer",str.view(prompt_instruction))
               show_prompt_session(session,prompt_state)
-              show_prompt_model(session,prompt_model_index)
+              show_prompt_model(session,prompt_entries,prompt_model_index)
               select_mode(session,"prompt")
               let _=desk.set_text(session,"status","Movie Director request opened in Prompt Lab with Qwen3-VL 8B")
               continue
@@ -8345,8 +8377,8 @@ pub fn main(args: view<str>) -> i32
                 let _=desk.set_text(session,"status","Paste or write a script first")
                 continue
               }
-              let model=prompt_lab.model(prompt_model_index)
-              var availability=prompt_lab.discover(model)
+              let model=prompt_lab.entry_model(prompt_entries,prompt_model_index)
+              var availability=prompt_lab.discover_in(model,str.view(prompt_lab.entry_directory(prompt_entries,prompt_model_index)))
               if not availability.available{
                 let _=desk.set_text(session,"status",struct.borrow(availability,field=reason))
                 continue
@@ -8461,8 +8493,8 @@ pub fn main(args: view<str>) -> i32
                 prompt_say(session,"Not started: type a message first")
                 continue
               }
-              let selected_model = prompt_lab.model(prompt_model_index)
-              var availability = prompt_lab.discover(selected_model)
+              let selected_model = prompt_lab.entry_model(prompt_entries,prompt_model_index)
+              var availability = prompt_lab.discover_in(selected_model,str.view(prompt_lab.entry_directory(prompt_entries,prompt_model_index)))
               if not availability.available {
                 prompt_say(session,str.view(text.concat("Not started: ",struct.borrow(availability,field=reason))))
                 continue
@@ -10330,7 +10362,7 @@ pub fn main(args: view<str>) -> i32
                       outpaint_window_frames,outpaint_overlap_frames,
                       edit_outpaint_preview)
                     outpaint_runtime.set_qwen_model(outpaint_settings,
-                      prompt_model_index)
+                      prompt_lab.size_index(prompt_lab.entry_model(prompt_entries,prompt_model_index)))
                     generation.enable_outpaint(job,outpaint_settings)
                     var history_geometry=match outpaint.geometry(
                         edit_source_width,edit_source_height,
