@@ -43,7 +43,10 @@ pub fn main(args:view<str>)->i32 effects{alloc,io.write}{
   match settings.index("settings_path_16",false){some(value)=>{if value!=16{return 26}},none=>{return 26},}
   match settings.index("settings_path_21",false){some(value)=>{if value!=21{return 26}},none=>{return 26},}
   match settings.index("settings_path_28",false){some(value)=>{if value!=28{return 26}},none=>{return 26},}
-  match settings.index("settings_path_29",false){some(_)=>{return 26},none=>{},}
+  match settings.index("settings_path_46",false){some(value)=>{if value!=46{return 26}},none=>{return 26},}
+  match settings.index("settings_path_47",false){some(_)=>{return 26},none=>{},}
+  // The default LoRA list is text, not a file or folder pick.
+  if settings.is_file(46){return 26}
   // is_file takes keys() indices: deployment/app preset, Krea files, SeedVR2 files, swap LoRAs.
   if not settings.is_file(4) or not settings.is_file(5) or settings.is_file(6) or
       settings.is_file(7) or not settings.is_file(9) or not settings.is_file(10) or

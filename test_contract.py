@@ -193,6 +193,13 @@ assert tree.find(".//object[@id='gen_text_key_strength']") is not None
 for row in (44, 45):
     assert tree.find(f".//object[@id='settings_path_{row}']") is not None
     assert tree.find(f".//object[@id='settings_browse_{row}']") is not None
+# Settings rows are matched to settings.keys() by position: one entry per key, in order, and no extra.
+settings_source = (ROOT / "settings.ai").read_text(encoding="utf-8") if "ROOT" in globals() else open("settings.ai", encoding="utf-8").read()
+settings_keys = re.findall(r'"([A-Z][A-Z0-9_]+)"', settings_source[settings_source.index("pub fn keys("):settings_source.index("pub fn index(")])
+for row in range(len(settings_keys)):
+    assert tree.find(f".//object[@id='settings_path_{row}']") is not None, ("settings row missing", row, settings_keys[row])
+assert tree.find(f".//object[@id='settings_path_{len(settings_keys)}']") is None
+assert settings_keys[-1] == "MM_AIR_DEFAULT_LORAS"
 assert 'parameters.encode_h3_refined(request,generate_loras,text_key_request,text_key_strength,' in main
 # H3-Image reference pack: no pack chosen at first, strength 1, Clear and Strength unusable until a pack is chosen.
 assert tree.find(".//object[@id='gen_h3image_pack_group_expander']/property[@name='label']").text == "Reference pack"
