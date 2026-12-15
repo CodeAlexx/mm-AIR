@@ -1067,6 +1067,35 @@ fn show_lora_library(session: ref<desk.Session>, model: u32) -> unit effects {al
   show_lora_library_into(session,"gen_lora_library",model)
 }
 // The library files listed for a model, as full paths (a .safetensors file, or for H3 / H3-Image a PEFT folder).
+// The default LoRA for a model family: MM_AIR_DEFAULT_LORAS lists library names (comma separated); the first one
+// of this model's family that is in the library is added when the family is picked with no LoRA chosen.
+fn default_loras(model: u32) -> array<parameters.LoraEntry> effects {alloc,env,fs.read,fs.meta} {
+  var none_found: array<parameters.LoraEntry> = []
+  let wanted: string = match runtime_config.value("MM_AIR_DEFAULT_LORAS") {
+    ok(found) => match found { some(value) => value, none => { return none_found }, },
+    err(_) => { return none_found },
+  }
+  var listed: array<string> = lora_library_entries(model)
+  var names: array<string> = text.split(str.view(wanted),",")
+  var i: u64 = 0
+  loop {
+    if i >= array.len(names) { break }
+    let name: string = string.copy(text.trim(str.view(array.borrow(names,i))))
+    i = i + 1
+    if not str.starts_with(str.view(name),lora_family(model)) { continue }
+    var j: u64 = 0
+    loop {
+      if j >= array.len(listed) { break }
+      let full: str = str.view(array.borrow(listed,j))
+      j = j + 1
+      if path.basename(full) == str.view(name) {
+        return [parameters.LoraEntry {path:string.copy(full),strength:1.0,enabled:true}]
+      }
+    }
+  }
+  none_found
+}
+
 fn lora_library_entries(model: u32) -> array<string> effects {alloc,env,fs.read,fs.meta} {
   let folder: string = lora_library_folder()
   var names: array<string> = lora_names(model,str.view(folder))
@@ -2554,8 +2583,8 @@ pub fn main(args: view<str>) -> i32
         model_widgets(session,model_index,character_sheet_mode,generation_mode)
         show_lora_library(session,model_index)
         if lora_family(model_index) != str.view(lora_family_now) {
-          generate_loras = []
-          selected_lora = 18446744073709551615
+          generate_loras = default_loras(model_index)
+          selected_lora = if array.len(generate_loras) == 0 { 18446744073709551615 } else { 0 }
           show_loras(session,generate_loras,selected_lora)
           show_lora_choice(session,model_index,generate_loras)
           lora_editor(session,generate_loras,selected_lora)
@@ -5964,8 +5993,8 @@ pub fn main(args: view<str>) -> i32
               show_lora_library(session,model_index)
               show_lora_choice(session,model_index,generate_loras)
               if lora_family(model_index) != str.view(lora_family_now) {
-                generate_loras = []
-                selected_lora = 18446744073709551615
+                generate_loras = default_loras(model_index)
+                selected_lora = if array.len(generate_loras) == 0 { 18446744073709551615 } else { 0 }
                 show_loras(session,generate_loras,selected_lora)
                 show_lora_choice(session,model_index,generate_loras)
                 lora_editor(session,generate_loras,selected_lora)
