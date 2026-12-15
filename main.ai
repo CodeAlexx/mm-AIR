@@ -140,7 +140,7 @@ fn show_prompt_session(session: ref<desk.Session>, state: ref<prompt_session.Ses
   }
   if array.len(attachments) == 0 { string.append(summary,"No references") }
   let _ = desk.set_text(session,"prompt_attachment_summary",str.view(summary))
-  let _ = desk.set_bool(session,"prompt_clear_attachments","sensitive",array.len(attachments) != 0)
+  let _ = desk.set_bool(session,"prompt_clear_attachments","sensitive",true)
   ()
 }
 
@@ -156,6 +156,7 @@ fn show_prompt_model(session: ref<desk.Session>, index: u32)
   let _ = desk.set_text(session,"prompt_availability",str.view(status))
   // Run Qwen stays clickable; a model that is not ready says why here and again when Run is pressed.
   let _ = desk.set_bool(session,"prompt_run","sensitive",true)
+  let _ = desk.set_bool(session,"prompt_write","sensitive",true)
   if not availability.available {
     let _ = desk.set_text(session,"prompt_status",str.view(text.concat("This model is not ready: ",str.view(status))))
   }
@@ -1640,6 +1641,27 @@ fn generation_ticket(receiver: ref<channel.Receiver>, session_tag: str) -> chann
 // job's own memory check could run while the Krea model was still on the device ("requires 8 GiB free VRAM").
 // With a generation still running (the worker may be busy with it) the note is left and nothing waits, as before.
 // A worker that does not answer within 30 s is not waited for any longer.
+// Close the kept-loaded Prompt Lab Qwen (if open) and wait until it has freed the card, before a picture or
+// video job opens its own model. Returns the empty folder the window keeps for "no worker".
+fn free_kept_qwen(folder: str) -> string
+    effects {alloc,fs.meta,fs.write,io.write,time} {
+  if str.len(folder) == 0 { return string.new() }
+  let _ = files.write_text(str.view(path.join(folder,"release")),"release")
+  let closed = path.join(folder,"closed")
+  let started = time.monotonic_ns()
+  loop {
+    if match files.exists(str.view(closed)) {ok(value)=>value,err(_)=>false,} { break }
+    if time.monotonic_ns() - started > 120000000000 {
+      io.write("mm-air: the kept Qwen did not confirm its release within 120 s\n")
+      break
+    }
+    time.sleep_ms(20)
+  }
+  io.write(text.concat("mm-air kept Qwen released ms=",
+    text.concat(str.view(string.from_int((time.monotonic_ns() - started) / 1000000)),"\n")))
+  string.new()
+}
+
 fn free_kept_krea(release_path: str, worker_address: str, running: u64) -> unit
     effects {alloc,fs.meta,fs.write,io.write,time} {
   if str.len(worker_address) == 0 { return () }
@@ -2447,7 +2469,9 @@ pub fn main(args: view<str>) -> i32
   var kandinsky_method:u32=0
   var kandinsky_picture_job:bool=false
   var prompt_state = prompt_session.create(prompt_types.ModelChoice.Qwen3VL4B)
-  var prompt_instruction: string = string.copy("Expand this into a cinematic H3 prompt.")
+  var prompt_instruction: string = string.new()
+  // Talk on: Send chats with Qwen (replies stay in the conversation); Write the prompt fills Current workprint.
+  var prompt_talk: bool = true
   var prompt_model_index: u32 = 0
   var prompt_task_index: u32 = 0
   var prompt_transform: prompt_types.Transform = prompt_types.Transform.ExpandH3
@@ -2516,6 +2540,13 @@ pub fn main(args: view<str>) -> i32
     var pack_jobs: array<task<result<string, string>>> = array.new()
     var side_by_side_from: string = string.new()
     var prompt_jobs: array<task<prompt_lab.Outcome>> = array.new()
+    // Kept-loaded Qwen: requests wait here one loop turn, then go to the worker (opened on first use).
+    var prompt_pending: array<prompt_lab.Job> = array.new()
+    var prompt_workers: array<task<prompt_lab.Outcome>> = array.new()
+    var prompt_worker_folder: string = string.new()
+    var prompt_worker_model: prompt_types.ModelChoice = prompt_types.ModelChoice.Qwen3VL4B
+    var prompt_worker_serial: u64 = 0
+    var prompt_other_gpu: u64 = 0
     var auto_mask_jobs:array<task<auto_mask.Outcome>> = array.new()
     var video_swap_jobs:array<task<video_swap.Outcome>> = array.new()
     var people_jobs:array<task<people.Found>> = array.new()
@@ -2618,6 +2649,53 @@ pub fn main(args: view<str>) -> i32
           }
           krea_gpu_tasks = gpu_task_count
           krea_spawned = false
+          // Kept-loaded Qwen frees the card as soon as a picture or video job starts.
+          let other_gpu: u64 = array.len(generations) + array.len(auto_mask_jobs) + array.len(video_swap_jobs) +
+            array.len(people_jobs)
+          if other_gpu > prompt_other_gpu and str.len(str.view(prompt_worker_folder)) != 0 {
+            let _ = files.write_text(str.view(path.join(str.view(prompt_worker_folder),"release")),"release")
+            prompt_worker_folder = string.new()
+            let _ = desk.set_text(session,"prompt_residency","Unloaded")
+          }
+          prompt_other_gpu = other_gpu
+          if array.len(prompt_workers) != 0 {
+            match task.wait_any(prompt_workers,0) {
+              some(_) => {
+                let _ = task.join(option.unwrap(array.pop(prompt_workers)))
+                prompt_worker_folder = string.new()
+                if array.len(prompt_jobs) == 0 {let _ = desk.set_text(session,"prompt_residency","Unloaded")}
+              },
+              none => {},
+            }
+          }
+          if array.len(prompt_pending) != 0 {
+            let wanted: prompt_types.ModelChoice = array.borrow(prompt_pending,0).request.model
+            if array.len(prompt_workers) != 0 and (wanted != prompt_worker_model or str.len(str.view(prompt_worker_folder)) == 0) {
+              // Another model was chosen (or this worker is closing): it closes first; the request waits.
+              if str.len(str.view(prompt_worker_folder)) != 0 {
+                let _ = files.write_text(str.view(path.join(str.view(prompt_worker_folder),"release")),"release")
+                prompt_worker_folder = string.new()
+              }
+            } else {
+              if array.len(prompt_workers) == 0 {
+                prompt_worker_serial = prompt_worker_serial + 1
+                prompt_worker_folder = path.join(str.view(system.temp_directory()),str.view(text.concat("mm-air-qwen-",
+                  str.view(text.concat(str.view(string.from_int(time.monotonic_ns())),str.view(text.concat("-",
+                  str.view(string.from_int(prompt_worker_serial)))))))))
+                let _ = files.mkdirs(str.view(prompt_worker_folder))
+                prompt_worker_model = wanted
+                array.push(prompt_workers,task.spawn(prompt_lab.ServeJob {model:wanted,
+                  manifest_directory:string.copy(str.view(prompt_manifest_directory)),
+                  folder:string.copy(str.view(prompt_worker_folder)),idle_seconds:900,after:string.new()},
+                  fn=prompt_lab.serve))
+              }
+              var next_job = option.unwrap(array.pop(prompt_pending))
+              var next_request = ref.swap(struct.borrow(next_job,field=request),
+                prompt_types.request(wanted,prompt_types.Task.Prompt,prompt_types.Transform.None,"",[],[]))
+              array.push(prompt_jobs,task.spawn(prompt_lab.AskJob {request:next_request,
+                folder:string.copy(str.view(prompt_worker_folder))},fn=prompt_lab.ask))
+            }
+          }
           if pending_parameters != "" {
             if parameters.is_retired_flux3(pending_parameters){
               let restored_prompt=parameters.retired_flux3_prompt(str.view(pending_parameters))
@@ -3816,6 +3894,7 @@ pub fn main(args: view<str>) -> i32
                           output:kandinsky_post.output_for(struct.borrow(completed,field=output),scale),
                           scale:scale,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                         array.push(progress_receivers,receiver)
+                        prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                         array.push(generations,task.spawn(picture_work,fn=generation.run_kandinsky_picture))
                         kandinsky_picture_job=true
                         generation_started=time.monotonic_ns()
@@ -3968,7 +4047,7 @@ pub fn main(args: view<str>) -> i32
             let _ = desk.set_text(session,"prompt_metrics",text.concat(
               "Qwen running · ",text.concat(str.view(string.from_int(elapsed))," s")))
             let _ = desk.set_text(session,"prompt_status",text.concat(
-              "Qwen working · ",text.concat(str.view(string.from_int(elapsed))," s · loading the model, then writing (Cancel stops it)")))
+              "Qwen working · ",text.concat(str.view(string.from_int(elapsed))," s · writing (the first message also loads the model; Cancel stops it)")))
             match task.wait_any(prompt_jobs,0) {
               some(_) => {
                 var completed = task.join(option.unwrap(array.pop(prompt_jobs)))
@@ -3982,13 +4061,20 @@ pub fn main(args: view<str>) -> i32
                   prompt_cancel_path=string.new()
                 }
                 show_prompt_model(session,prompt_model_index)
-                if completed.succeeded and completed.fully_unloaded {
+                // Only Prompt Lab conversations keep Qwen loaded; flows that hand over to a picture or video
+                // job (Director, swap, edit prompts) free it right away.
+                if prompt_target != 0 and prompt_target != 5 and str.len(str.view(prompt_worker_folder)) != 0 {
+                  let _ = files.write_text(str.view(path.join(str.view(prompt_worker_folder),"release")),"release")
+                  prompt_worker_folder = string.new()
+                }
+                if completed.succeeded {
                   let mebibytes: u64 = completed.peak_device_bytes / 1048576
                   let _ = desk.set_text(session,"prompt_metrics",text.concat(
                     str.view(string.from_int(completed.input_tokens)),text.concat(
                     " in · ",text.concat(str.view(string.from_int(completed.output_tokens)),
                     text.concat(" out · peak ",text.concat(str.view(string.from_int(mebibytes))," MiB"))))))
-                  let _ = desk.set_text(session,"prompt_residency","Unloaded")
+                  let _ = desk.set_text(session,"prompt_residency",
+                    if str.len(str.view(prompt_worker_folder)) != 0 {"Qwen loaded · frees itself before any picture or video job"} else {"Unloaded"})
                   if prompt_target==4{
                     let path_now=str.view(movie_project_path)
                     let script_now=struct.borrow(movie_state,field=script)
@@ -4091,6 +4177,17 @@ pub fn main(args: view<str>) -> i32
                           else{"Masked edit prompt ready · Qwen unloaded · peak "},
                           text.concat(str.view(string.from_int(mebibytes))," MiB")))
                       },
+                    }
+                  } else if prompt_target == 5 {
+                    // Talk: the reply belongs to the conversation only; Current workprint keeps the last written prompt.
+                    prompt_session.add_turn(prompt_state,prompt_types.Role.Assistant,
+                      struct.borrow(completed,field=response))
+                    show_prompt_session(session,prompt_state)
+                    let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
+                    let _ = desk.set_text(session,"prompt_status",text.concat("Qwen replied · keep talking, or press Write the prompt · ",
+                      text.concat(str.view(string.from_int((time.monotonic_ns()-prompt_started)/1000000000))," s")))
+                    match save_prompt_state(prompt_state,str.view(output_directory),false) {
+                      ok(_) => {}, err(message) => { io.ewrite(text.concat(message,"\n")) },
                     }
                   } else {
                     let _ = ref.swap(struct.borrow(prompt_state,field=current_result),
@@ -5570,6 +5667,9 @@ pub fn main(args: view<str>) -> i32
             if id == "prompt_input" {
               prompt_instruction = desk.field(event,"value")
             }
+            if id == "prompt_talk" {
+              prompt_talk = desk.boolean(event,"value")
+            }
             if id == "prompt_output" {
               let _ = ref.swap(struct.borrow(prompt_state,field=current_result),
                 desk.field(event,"value"))
@@ -6739,6 +6839,7 @@ pub fn main(args: view<str>) -> i32
                     final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
                   array.push(progress_receivers,isheet_receiver)
                   free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                  prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                   array.push(generations,task.spawn(isheet_work,fn=charsheet_job.run_ideogram))
                   let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                   let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Ideogram 4.6 character sheet · ",
@@ -6807,6 +6908,7 @@ pub fn main(args: view<str>) -> i32
                     progress:generation_ticket(qsheet_receiver,str.view(generation_session_tag)),final_width:0,final_height:0},
                     final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
                   array.push(progress_receivers,qsheet_receiver)
+                  prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                   array.push(generations,task.spawn(qsheet_work,fn=charsheet_job.run_qwen))
                   let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                   let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the Qwen-Image-2.1 character sheet · ",
@@ -6863,6 +6965,7 @@ pub fn main(args: view<str>) -> i32
                   progress:generation_ticket(sheet_receiver,str.view(generation_session_tag))},
                   final_index:qwen_edit_sheet.final_index,sharpen:qwen_edit_sheet.sharpen}
                 array.push(progress_receivers,sheet_receiver)
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(sheet_work,fn=charsheet_job.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status",str.view(text.concat("Starting the character sheet · ",
@@ -6923,6 +7026,7 @@ pub fn main(args: view<str>) -> i32
                 var ideo_work=ideogram46.Ideogram46Job{request:ideo_request,progress:generation_ticket(ideo_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,ideo_receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(ideo_work,fn=ideogram46.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status","Starting Ideogram 4.6")
@@ -6979,6 +7083,7 @@ pub fn main(args: view<str>) -> i32
                 var ph3_work=ph3image.PH3ImageJob{request:ph3_request,progress:generation_ticket(ph3_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,ph3_receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(ph3_work,fn=ph3image.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status","Starting P-H3-Image")
@@ -7033,6 +7138,7 @@ pub fn main(args: view<str>) -> i32
                 var h3image_work=h3image.H3ImageJob{request:h3image_request,progress:generation_ticket(h3image_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,h3image_receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(h3image_work,fn=h3image.run))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status","Starting MiniMax H3-Image")
@@ -7079,6 +7185,7 @@ pub fn main(args: view<str>) -> i32
                 var fibo_work=generation.FiboJob{request:fibo_request,progress:generation_ticket(fibo_receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,fibo_receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(fibo_work,fn=generation.run_fibo))
                 let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
                 let _=desk.set_text(session,"qwen_edit_status",if qwen_edit_fibo_int8{"Starting Fibo 2.0 Edit Turbo INT8"}else{"Starting Fibo 2.0 Edit Turbo"})
@@ -7190,6 +7297,7 @@ pub fn main(args: view<str>) -> i32
                 final_width:qwen_edit_width,final_height:qwen_edit_height}
               array.push(progress_receivers,receiver)
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+              prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
               array.push(generations,task.spawn(work,fn=generation.run_qwen_image))
               let _=desk.set_bool(session,"qwen_edit_run","sensitive",false)
               let _=desk.set_text(session,"qwen_edit_status",
@@ -7549,6 +7657,7 @@ pub fn main(args: view<str>) -> i32
               let work=path.join(system.temp_directory(),text.concat("mm-air-people-",
                 str.view(string.from_int(time.monotonic_ns()))))
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+              prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
               array.push(people_jobs,task.spawn(people.Request{source:string.copy(str.view(edit_source)),
                 work_dir:work},fn=people.find))
               let _=desk.set_bool(session,"edit_find_people","sensitive",false)
@@ -7581,9 +7690,11 @@ pub fn main(args: view<str>) -> i32
                 var picked=video_swap.PickedRequest{request:request,
                   person:pick.copy(array.borrow(edit_people_picks,edit_person))}
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(video_swap_jobs,task.spawn(picked,fn=video_swap.run_picked))
               }else{
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(video_swap_jobs,task.spawn(request,fn=video_swap.run))
               }
               let _=desk.set_bool(session,"edit_auto_mask","sensitive",false)
@@ -7619,9 +7730,11 @@ pub fn main(args: view<str>) -> i32
                 var picked=sam31_mask.PickedJob{job:work,
                   person:pick.copy(array.borrow(edit_people_picks,edit_person))}
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(auto_mask_jobs,task.spawn(picked,fn=sam31_mask.run_picked))
               }else{
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(auto_mask_jobs,task.spawn(work,fn=sam31_mask.run))
               }
               let _=desk.set_bool(session,"edit_auto_mask","sensitive",false)
@@ -7788,7 +7901,7 @@ pub fn main(args: view<str>) -> i32
                 var described_work = prompt_lab.Job {request:described,
                   manifest_directory:string.copy(str.view(prompt_manifest_directory))}
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-                array.push(prompt_jobs,task.spawn(described_work,fn=prompt_lab.run))
+                array.push(prompt_pending,described_work)
                 let _ = desk.set_bool(session,"gen_swap_build_prompt","sensitive",false)
                 let _ = desk.set_bool(session,"gen_swap_open_prompt","sensitive",false)
                 let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
@@ -7885,7 +7998,7 @@ pub fn main(args: view<str>) -> i32
               var work = prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-              array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
+              array.push(prompt_pending,work)
               let _ = desk.set_bool(session,"gen_swap_build_prompt","sensitive",false)
               let _ = desk.set_bool(session,"gen_swap_open_prompt","sensitive",false)
               let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
@@ -7967,7 +8080,7 @@ pub fn main(args: view<str>) -> i32
               var work=prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-              array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
+              array.push(prompt_pending,work)
               let _=desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _=desk.set_text(session,"edit_status",text.concat(
                 "Qwen analyzing bounded source frames with ",
@@ -8010,8 +8123,10 @@ pub fn main(args: view<str>) -> i32
             }
             if id == "prompt_clear_attachments" {
               prompt_session.clear_attachments(prompt_state)
+              prompt_instruction = string.new()
+              let _ = desk.set_text(session,"prompt_input_buffer","")
               show_prompt_session(session,prompt_state)
-              let _ = desk.set_text(session,"status","Prompt Lab references cleared; source files kept")
+              let _ = desk.set_text(session,"status","Message and pictures cleared; the conversation stays (New session starts over)")
               continue
             }
             if id == "prompt_new_session" {
@@ -8246,7 +8361,7 @@ pub fn main(args: view<str>) -> i32
               prompt_target=4
               var work=prompt_lab.Job{request:request,manifest_directory:string.copy(str.view(prompt_manifest_directory))}
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-              array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
+              array.push(prompt_pending,work)
               let _=desk.set_bool(session,"movie_script_create","sensitive",false)
               let _=desk.set_bool(session,"movie_script_cancel","sensitive",true)
               let _=desk.set_bool(session,"prompt_cancel","sensitive",true)
@@ -8283,7 +8398,7 @@ pub fn main(args: view<str>) -> i32
               var work=prompt_lab.Job{request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-              array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
+              array.push(prompt_pending,work)
               let _=desk.set_text(session,"movie_runtime","Qwen3-VL 8B director · H3 waits")
               let _=desk.set_text(session,"status","Movie Director pass running; Qwen will fully unload before H3 is enabled")
               continue
@@ -8300,7 +8415,7 @@ pub fn main(args: view<str>) -> i32
                 let _ = desk.set_number(session,"prompt_task","selected",4.0)
               }
             }
-            if id == "prompt_run" or id == "prompt_expand" or
+            if id == "prompt_run" or id == "prompt_write" or id == "prompt_expand" or
                id == "prompt_shorten" or id == "prompt_cinematic" or
                id == "prompt_shot_list" {
               if array.len(prompt_jobs) != 0 {
@@ -8311,8 +8426,13 @@ pub fn main(args: view<str>) -> i32
                 prompt_say(session,"Not started: a generation is running on the GPU · Qwen starts after it finishes")
                 continue
               }
-              if str.len(str.view(prompt_instruction)) == 0 {
-                prompt_say(session,"Not started: write an instruction first")
+              let talking: bool = prompt_talk and id == "prompt_run"
+              var sent_instruction = string.copy(str.view(prompt_instruction))
+              if id == "prompt_write" {
+                sent_instruction = prompt_lab.write_instruction(str.view(prompt_instruction))
+              }
+              if str.len(str.view(sent_instruction)) == 0 {
+                prompt_say(session,"Not started: type a message first")
                 continue
               }
               let selected_model = prompt_lab.model(prompt_model_index)
@@ -8324,11 +8444,11 @@ pub fn main(args: view<str>) -> i32
               let _ = ref.swap(struct.borrow(prompt_state,field=model),selected_model)
               let _ = ref.swap(struct.borrow(prompt_state,field=task),
                 prompt_lab.task(prompt_task_index))
-              var effective_instruction=string.copy(str.view(prompt_instruction))
+              var effective_instruction=string.copy(str.view(sent_instruction))
               if prompt_task_index==6{
                 match prompt_lab.scene_instruction(prompt_total_seconds,
                     prompt_window_seconds,prompt_overlap_seconds,
-                    str.view(prompt_instruction)){
+                    str.view(sent_instruction)){
                   ok(value)=>{effective_instruction=value},
                   err(message)=>{
                     prompt_say(session,str.view(text.concat("Not started: ",str.view(message))))
@@ -8348,17 +8468,23 @@ pub fn main(args: view<str>) -> i32
               prompt_cancel_path=prompt_lab.cancellation_path()
               let old_cancel:string=ref.swap(struct.borrow(request,field=cancel_path),
                 string.copy(str.view(prompt_cancel_path)))
+              if talking {
+                struct.set(request,prompt_lab.talk_system(),field=system)
+              }
               prompt_session.add_turn(prompt_state,prompt_types.Role.User,
-                str.view(prompt_instruction))
+                str.view(sent_instruction))
               show_prompt_session(session,prompt_state)
               prompt_started = time.monotonic_ns()
-              prompt_target = 0
+              prompt_target = if talking {5} else {0}
               var work = prompt_lab.Job {request:request,
                 manifest_directory:string.copy(str.view(prompt_manifest_directory))}
               free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
-              array.push(prompt_jobs,task.spawn(work,fn=prompt_lab.run))
+              array.push(prompt_pending,work)
               prompt_transform = prompt_types.Transform.None
+              prompt_instruction = string.new()
+              let _ = desk.set_text(session,"prompt_input_buffer","")
               let _ = desk.set_bool(session,"prompt_run","sensitive",false)
+              let _ = desk.set_bool(session,"prompt_write","sensitive",false)
               let _ = desk.set_bool(session,"prompt_cancel","sensitive",true)
               let _ = desk.set_text(session,"prompt_residency","Loading Qwen · H3 waits")
               let _ = desk.set_text(session,"prompt_metrics","Checking VRAM and loading one AIR model")
@@ -8692,6 +8818,7 @@ pub fn main(args: view<str>) -> i32
               if picture {
                 var picture_work = generation.KandinskyPictureJob{source:string.copy(str.view(selected_result)),
                   output:upscaled,scale:scale,progress:ticket}
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations, task.spawn(picture_work, fn=generation.run_kandinsky_picture))
               } else {
                 if not seedvr2_seed_valid {
@@ -8701,6 +8828,7 @@ pub fn main(args: view<str>) -> i32
                 }
                 var video_work = generation.KandinskyVideoJob{source:string.copy(str.view(selected_result)),
                   output:upscaled,scale:scale,seed:seedvr2_seed,progress:ticket}
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations, task.spawn(video_work, fn=generation.run_kandinsky_video))
               }
               // The upscaled result keeps the original's parameters.
@@ -9571,6 +9699,7 @@ pub fn main(args: view<str>) -> i32
                 var work=ideogram46.Ideogram46Job{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=ideogram46.run))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9612,6 +9741,7 @@ pub fn main(args: view<str>) -> i32
                 var work=ph3image.PH3ImageJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=ph3image.run))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9657,6 +9787,7 @@ pub fn main(args: view<str>) -> i32
                 var work=h3image.H3ImageJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=h3image.run))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9693,6 +9824,7 @@ pub fn main(args: view<str>) -> i32
                 var work=generation.FiboJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=generation.run_fibo))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9731,6 +9863,7 @@ pub fn main(args: view<str>) -> i32
                 var work=generation.MossJob{request:request,progress:generation_ticket(receiver,str.view(generation_session_tag))}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=generation.run_moss))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9776,6 +9909,7 @@ pub fn main(args: view<str>) -> i32
                   progress:generation_ticket(receiver,str.view(generation_session_tag)),final_width:0,final_height:0}
                 array.push(progress_receivers,receiver)
                 free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=generation.run_qwen_image))
                 let _=desk.set_bool(session,"generate_action","sensitive",false)
                 let _=desk.set_text(session,"gen_run_state","Generating")
@@ -9845,6 +9979,7 @@ pub fn main(args: view<str>) -> i32
                 var work = generation.KreaJob {sources:sources,request:request,progress:generation_ticket(receiver,str.view(generation_session_tag)),
                   worker:string.copy(str.view(krea_worker_address))}
                 array.push(progress_receivers,receiver)
+                prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                 array.push(generations,task.spawn(work,fn=generation.run_krea))
                 krea_spawned = true
                 let _ = desk.set_bool(session,"generate_action","sensitive",false)
@@ -10313,6 +10448,7 @@ pub fn main(args: view<str>) -> i32
                   let _ = desk.set_bool(session,"result_video","visible",false)
                   array.push(progress_receivers, receiver)
                   free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),array.len(generations))
+                  prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
                   array.push(generations, task.spawn(job, fn=generation.run))
                   let _ = desk.set_bool(session, "generate_action", "sensitive", false)
                   let _ = desk.set_text(session, "gen_run_state", "Generating")
@@ -10339,6 +10475,13 @@ pub fn main(args: view<str>) -> i32
           }
         }
       },
+    }
+    if str.len(str.view(prompt_worker_folder)) != 0 {
+      let _ = files.write_text(str.view(path.join(str.view(prompt_worker_folder),"release")),"release")
+    }
+    loop {
+      if array.len(prompt_workers) == 0 { break }
+      let _ = task.join(option.unwrap(array.pop(prompt_workers)))
     }
     if array.len(krea_workers) != 0 {
       let _ = files.write_text(str.view(krea_quit_path),"quit")

@@ -1,0 +1,66 @@
+module app.mm_air.tests.prompt_resident_probe
+// Kept-loaded Qwen check (GPU): the reply of the kept-loaded worker (serve/ask) to a greedy request must equal
+// run()'s reply to the same request, token for token; then a follow-up turn on the open model. Prints the times.
+//   prompt-resident-probe MANIFEST_DIRECTORY MODEL_INDEX(0 4B, 1 8B, 2 32B) WORK_FOLDER
+import "../prompt_lab.ai" as lab
+import "../.air/deps/prompt/types.ai" as prompt
+import std.files as files
+import std.path as path
+import std.text as text
+
+fn seconds(since:u64)->string effects {alloc,time} { string.from_int((time.monotonic_ns()-since)/1000000000) }
+
+fn greedy(model:prompt.ModelChoice,instruction:str,turns:array<prompt.Turn> own)->prompt.Request effects {alloc} {
+  var request=prompt.request(model,prompt.Task.Prompt,prompt.Transform.None,instruction,turns,[])
+  let _=ref.swap(struct.borrow(request,field=maximum_new_tokens),48)
+  let _=ref.swap(struct.borrow(request,field=temperature),0.0)
+  struct.set(request,lab.talk_system(),field=system)
+  request
+}
+
+pub fn main(args:view<str>) -> i32
+    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,thread,time} {
+  if view.len(args)!=4 {
+    io.ewrite("usage: prompt-resident-probe MANIFEST_DIRECTORY MODEL_INDEX WORK_FOLDER\n")
+    return 2
+  }
+  let model=lab.model(match text.parse_u64(view.get(args,2)) {some(v)=>{let n:u32=cast.sat(v)
+    n},none=>2,})
+  let question="I want a moody picture of an old lighthouse on a cliff at night in a storm. What do you need to know?"
+  var started=time.monotonic_ns()
+  var job=lab.Job {request:greedy(model,question,[]),manifest_directory:string.copy(view.get(args,1))}
+  var old=lab.run(job)
+  io.write(text.concat("per_message_seconds=",text.concat(str.view(seconds(started)),"\n")))
+  io.write(text.concat("per_message_reply=",text.concat(struct.borrow(old,field=response),"\n")))
+  if not old.succeeded {io.ewrite(struct.borrow(old,field=message))
+    io.ewrite("\n")
+    return 1}
+  let folder=string.copy(view.get(args,3))
+  let _=files.mkdirs(str.view(folder))
+  var same=false
+  var follow_ok=false
+  task.scope {
+    started=time.monotonic_ns()
+    var worker=task.spawn(lab.ServeJob {model:model,manifest_directory:string.copy(view.get(args,1)),
+      folder:string.copy(str.view(folder)),idle_seconds:600,after:string.new()},fn=lab.serve)
+    var asked=lab.ask(lab.AskJob {request:greedy(model,question,[]),folder:string.copy(str.view(folder))})
+    io.write(text.concat("open_and_first_reply_seconds=",text.concat(str.view(seconds(started)),"\n")))
+    io.write(text.concat("kept_reply=",text.concat(struct.borrow(asked,field=response),"\n")))
+    same=asked.succeeded and struct.borrow(asked,field=response)==struct.borrow(old,field=response)
+    io.write(if same {"same_text=true\n"} else {"same_text=false\n"})
+    var turns:array<prompt.Turn>=[prompt.turn(prompt.Role.User,question),
+      prompt.turn(prompt.Role.Assistant,struct.borrow(asked,field=response))]
+    started=time.monotonic_ns()
+    var follow=lab.ask(lab.AskJob {request:greedy(model,"Wide shot, one warm light in the window, cold blue tones.",turns),
+      folder:string.copy(str.view(folder))})
+    io.write(text.concat("follow_up_reply_seconds=",text.concat(str.view(seconds(started)),"\n")))
+    io.write(text.concat("follow_up_reply=",text.concat(struct.borrow(follow,field=response),"\n")))
+    io.write(text.concat("follow_up_tokens=",text.concat(str.view(string.from_int(follow.output_tokens)),"\n")))
+    let _=files.write_text(str.view(path.join(str.view(folder),"release")),"release")
+    var closed=task.join(worker)
+    io.write(text.concat("worker=",text.concat(struct.borrow(closed,field=message),"\n")))
+    follow_ok=follow.succeeded
+  }
+  if not same or not follow_ok {return 1}
+  0
+}

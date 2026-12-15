@@ -47,6 +47,10 @@
         "entry": "tests/swap_masks_job.ai"
       },
       {
+        "name": "prompt-resident-probe",
+        "entry": "tests/prompt_resident_probe.ai"
+      },
+      {
         "name": "prompt-lab-8b-smoke",
         "entry": "tests/prompt_lab_8b_smoke.ai"
       },

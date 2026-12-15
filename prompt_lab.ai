@@ -5,6 +5,9 @@ import ".air/deps/prompt/engine.ai" as engine
 import ".air/deps/prompt/runtime.ai" as runtime
 import ".air/deps/prompt/types.ai" as prompt
 import ".air/deps/prompt/director.ai" as director
+import ".air/deps/prompt/profile.ai" as profile
+import ".air/deps/prompt/vl_media.ai" as vl_media
+import std.gpu as agpu
 import std.files as files
 import std.path as path
 import std.system as system
@@ -205,4 +208,311 @@ pub fn run(job: Job own) -> Outcome
         fully_unloaded:response.fully_unloaded}
     },
   }
+}
+
+// Talk: the system turn for chatting about an idea before any prompt is written. Qwen answers as a person, looks at
+// the attached pictures, asks short questions and offers concrete choices; it writes no final prompt until asked.
+pub fn talk_system() -> string effects {alloc} {
+  string.copy("You are a creative partner helping the user turn an idea into a picture or video prompt. Talk naturally and keep replies short. Look closely at any attached pictures and say what you see when it helps: subject, appearance, clothing, pose, setting, lighting, colours, camera and style. Ask one or two short questions when the idea is unclear, and offer concrete options the user can pick from. Respect the user's stated content, including adult themes, without lecturing. Do not write the final prompt until the user asks for it.")
+}
+
+// Write the prompt: the request that turns the conversation (and pictures) into the final prompt for the chosen
+// Output mode. Anything still typed in the message box is added as a last note.
+pub fn write_instruction(typed: str) -> string effects {alloc} {
+  var out = string.copy("Write the final prompt now from our conversation and the attached pictures. Include every choice we agreed on.")
+  if str.len(typed) != 0 {
+    string.append(out,"\n\nAlso: ")
+    string.append(out,typed)
+  }
+  out
+}
+
+// ---- Kept-loaded Qwen: one open model for many messages ---------------------------------------------
+// run() above loads Qwen, answers one request and unloads it. serve() opens the model once with the engine's
+// Captioner (static weights and vision tower on the card, as many text layers as fit resident, the rest pinned in
+// host RAM, nothing read from disk after open) and answers each request on it. Requests and answers pass through
+// files in the worker's folder; ask() is the per-request task the window waits on, so a reply arrives exactly like
+// run()'s Outcome. The window writes "release" before any picture or video job and when it closes; the worker
+// also closes after idle_seconds without a request.
+type WireTurn = struct {role:u64,content:string} derive codec(strict)
+type WireAttachment = struct {path:string,kind:u64,ordinal:u64} derive codec(strict)
+type WireRequest = struct {model:u64,task:u64,transform:u64,instruction:string,conversation:array<WireTurn>,
+  attachments:array<WireAttachment>,maximum_new_tokens:u64,temperature:f64,top_p:f64,cancel_path:string,
+  system:string,sampling_seed:u64} derive codec(strict)
+type WireOutcome = struct {succeeded:bool,response:string,message:string,input_tokens:u64,output_tokens:u64,
+  peak_device_bytes:u64} derive codec(strict)
+
+fn model_code(value:prompt.ModelChoice)->u64 effects {} {
+  match value {Qwen3VL4B=>0,Qwen3VL8B=>1,Qwen3VL32B=>2,}
+}
+fn task_code(value:prompt.Task)->u64 effects {} {
+  match value {Prompt=>0,ImageCaption=>1,VideoCaption=>2,Variations=>3,ShotList=>4,ContinuityNotes=>5,
+    ScenePlan=>6,DirectorNotes=>7,CharacterSwap=>8,LocalEdit=>9,Outpaint=>10,H3Reference=>11,H3Image=>12,
+    H3ImageEdit=>13,}
+}
+fn task_of(code:u64)->prompt.Task effects {} {
+  if code==1 {return prompt.Task.ImageCaption}
+  if code==2 {return prompt.Task.VideoCaption}
+  if code==3 {return prompt.Task.Variations}
+  if code==4 {return prompt.Task.ShotList}
+  if code==5 {return prompt.Task.ContinuityNotes}
+  if code==6 {return prompt.Task.ScenePlan}
+  if code==7 {return prompt.Task.DirectorNotes}
+  if code==8 {return prompt.Task.CharacterSwap}
+  if code==9 {return prompt.Task.LocalEdit}
+  if code==10 {return prompt.Task.Outpaint}
+  if code==11 {return prompt.Task.H3Reference}
+  if code==12 {return prompt.Task.H3Image}
+  if code==13 {return prompt.Task.H3ImageEdit}
+  prompt.Task.Prompt
+}
+fn transform_code(value:prompt.Transform)->u64 effects {} {
+  match value {None=>0,ExpandH3=>1,Shorten=>2,Cinematic=>3,SingleContinuousShot=>4,ForkVariation=>5,}
+}
+fn transform_of(code:u64)->prompt.Transform effects {} {
+  if code==1 {return prompt.Transform.ExpandH3}
+  if code==2 {return prompt.Transform.Shorten}
+  if code==3 {return prompt.Transform.Cinematic}
+  if code==4 {return prompt.Transform.SingleContinuousShot}
+  if code==5 {return prompt.Transform.ForkVariation}
+  prompt.Transform.None
+}
+fn role_code(value:prompt.Role)->u64 effects {} { match value {System=>0,User=>1,Assistant=>2,} }
+fn role_of(code:u64)->prompt.Role effects {} {
+  if code==0 {return prompt.Role.System}
+  if code==2 {return prompt.Role.Assistant}
+  prompt.Role.User
+}
+
+pub fn encode_request(request:ref<prompt.Request>)->result<string,string> effects {alloc} {
+  var turns:array<WireTurn>=array.new()
+  let held_turns=struct.borrow(request,field=conversation)
+  var i:u64=0
+  loop {if i>=array.len(held_turns){break}
+    let t=array.borrow(held_turns,i)
+    array.push(turns,WireTurn {role:role_code(t.role),content:string.copy(struct.borrow(t,field=content))})
+    i=i+1}
+  var pictures:array<WireAttachment>=array.new()
+  let held_pictures=struct.borrow(request,field=attachments)
+  i=0
+  loop {if i>=array.len(held_pictures){break}
+    let a=array.borrow(held_pictures,i)
+    array.push(pictures,WireAttachment {path:string.copy(struct.borrow(a,field=path)),
+      kind:if a.kind==prompt.AttachmentKind.Video {1} else {0},ordinal:a.ordinal})
+    i=i+1}
+  var wire=WireRequest {model:model_code(request.model),task:task_code(request.task),
+    transform:transform_code(request.transform),instruction:string.copy(struct.borrow(request,field=instruction)),
+    conversation:turns,attachments:pictures,maximum_new_tokens:request.maximum_new_tokens,
+    temperature:cast.float(request.temperature),top_p:cast.float(request.top_p),
+    cancel_path:string.copy(struct.borrow(request,field=cancel_path)),system:string.copy(struct.borrow(request,field=system)),
+    sampling_seed:request.sampling_seed}
+  match WireRequest_encode(wire) {ok(value)=>result.ok(value),err(_)=>result.err("Qwen request encoding failed"),}
+}
+
+pub fn decode_request(source:str)->result<prompt.Request,string> effects {alloc} {
+  var wire:WireRequest=match WireRequest_decode(source) {ok(value)=>value,err(_)=>{return result.err("Qwen request file does not match its schema")},}
+  var turns:array<prompt.Turn>=array.new()
+  let held_turns=struct.borrow(wire,field=conversation)
+  var i:u64=0
+  loop {if i>=array.len(held_turns){break}
+    let t=array.borrow(held_turns,i)
+    array.push(turns,prompt.turn(role_of(t.role),struct.borrow(t,field=content)))
+    i=i+1}
+  var pictures:array<prompt.Attachment>=array.new()
+  let held_pictures=struct.borrow(wire,field=attachments)
+  i=0
+  loop {if i>=array.len(held_pictures){break}
+    let a=array.borrow(held_pictures,i)
+    array.push(pictures,prompt.attachment(struct.borrow(a,field=path),
+      if a.kind==1 {prompt.AttachmentKind.Video} else {prompt.AttachmentKind.Image},a.ordinal))
+    i=i+1}
+  let model=if wire.model==1 {prompt.ModelChoice.Qwen3VL8B} else if wire.model==2 {prompt.ModelChoice.Qwen3VL32B}
+    else {prompt.ModelChoice.Qwen3VL4B}
+  var request=prompt.request(model,task_of(wire.task),transform_of(wire.transform),
+    struct.borrow(wire,field=instruction),turns,pictures)
+  struct.set(request,wire.maximum_new_tokens,field=maximum_new_tokens)
+  let temperature:f32=cast.float(wire.temperature)
+  let top_p:f32=cast.float(wire.top_p)
+  struct.set(request,temperature,field=temperature)
+  struct.set(request,top_p,field=top_p)
+  struct.set(request,string.copy(struct.borrow(wire,field=cancel_path)),field=cancel_path)
+  struct.set(request,string.copy(struct.borrow(wire,field=system)),field=system)
+  struct.set(request,wire.sampling_seed,field=sampling_seed)
+  result.ok(request)
+}
+
+fn write_outcome(path_text:str,outcome:ref<Outcome>)->unit effects {alloc,fs.write} {
+  var wire=WireOutcome {succeeded:outcome.succeeded,response:string.copy(struct.borrow(outcome,field=response)),
+    message:string.copy(struct.borrow(outcome,field=message)),input_tokens:outcome.input_tokens,
+    output_tokens:outcome.output_tokens,peak_device_bytes:outcome.peak_device_bytes}
+  match WireOutcome_encode(wire) {
+    ok(value)=>{let staged=text.concat(path_text,".part")
+      let _=files.write_text(str.view(staged),str.view(value))
+      let _=files.rename(str.view(staged),path_text)},
+    err(_)=>{},
+  }
+}
+
+fn exists(path_text:str)->bool effects {fs.meta} {
+  match files.exists(path_text) {ok(value)=>value,err(_)=>false,}
+}
+
+pub type ServeJob = struct {model:prompt.ModelChoice,manifest_directory:string,folder:string,
+  idle_seconds:u64,after:string}
+
+// The answer of one request on the open model (the same instruction handling as run()).
+fn answer(context:ref<GpuContext>,stream:ref<GpuStream>,captioner:ref<engine.Captioner>,
+          request:ref<prompt.Request>)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,process,time} {
+  let source_instructions=if request.task==prompt.Task.H3ImageEdit {
+    image_edit_refs.instructions(struct.borrow(request,field=instruction),
+      array.len(struct.borrow(request,field=attachments)))
+  } else {string.new()}
+  if str.len(str.view(source_instructions))!=0 {
+    let instruction=text.concat(struct.borrow(request,field=instruction),text.concat(
+      "\n\nPreserve these exact picture roles in the edit prompt. ",str.view(source_instructions)))
+    struct.set(request,instruction,field=instruction)
+  }
+  var visuals=match vl_media.prepare(struct.borrow(request,field=attachments),
+      path.join(system.temp_directory(),"mm-air-qwen-media")) {
+    ok(value)=>value,err(message)=>{return failure(str.view(message))},
+  }
+  match engine.caption(context,stream,captioner,request,visuals,false) {
+    err(message)=>failure(str.view(message)),
+    ok(value)=>{var done=value
+      let reply=struct.borrow(done,field=response)
+      Outcome {succeeded:true,
+        response:image_edit_refs.keep(struct.borrow(reply,field=content),str.view(source_instructions)),
+        message:string.copy("Qwen reply · the model stays loaded"),
+        input_tokens:reply.input_tokens,output_tokens:reply.output_tokens,
+        peak_device_bytes:reply.peak_device_bytes,fully_unloaded:false}},
+  }
+}
+
+// The kept-loaded worker. Waits for `after` (the previous worker's "closed") before it opens the GPU, writes
+// "ready" (or "failed" with the reason), answers request.json files with response.json, and closes on "release",
+// on a request for another model, or after idle_seconds. Always ends by writing "closed".
+pub fn serve(job:ServeJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,process,time} {
+  var owned=job
+  let folder=string.copy(struct.borrow(owned,field=folder))
+  let closed=path.join(str.view(folder),"closed")
+  let release=path.join(str.view(folder),"release")
+  let after=string.copy(struct.borrow(owned,field=after))
+  if str.len(str.view(after))!=0 {
+    loop {if exists(str.view(after)) or exists(str.view(release)) {break}
+      time.sleep_ms(100)}
+  }
+  if exists(str.view(release)) {let _=files.write_text(str.view(closed),"released before open\n")
+    return failure("Qwen worker released before it opened")}
+  var availability=discover(owned.model)
+  if not availability.available {
+    let _=files.write_text(str.view(path.join(str.view(folder),"failed")),struct.borrow(availability,field=reason))
+    let _=files.write_text(str.view(closed),"failed\n")
+    return failure(struct.borrow(availability,field=reason))
+  }
+  var sources=engine.sources(availability,struct.borrow(owned,field=manifest_directory))
+  let started=time.monotonic_ns()
+  var context=match agpu.open(0) {ok(value)=>value,err(problem)=>{
+    let _=files.write_text(str.view(path.join(str.view(folder),"failed")),problem.message)
+    let _=files.write_text(str.view(closed),"failed\n")
+    return failure(problem.message)},}
+  var stream=match agpu.compute_stream(context) {ok(value)=>value,err(problem)=>{let _=agpu.close(context)
+    let _=files.write_text(str.view(path.join(str.view(folder),"failed")),problem.message)
+    let _=files.write_text(str.view(closed),"failed\n")
+    return failure(problem.message)},}
+  var context_tokens:u64=8192
+  var captioner=match engine.open_captioner(context,stream,sources,profile.for_model(owned.model),context_tokens,false) {
+    ok(value)=>value,
+    err(message)=>{let _=agpu.close_stream(stream)
+      let _=agpu.close(context)
+      let _=files.write_text(str.view(path.join(str.view(folder),"failed")),str.view(message))
+      let _=files.write_text(str.view(closed),"failed\n")
+      return failure(str.view(message))},
+  }
+  let _=files.write_text(str.view(path.join(str.view(folder),"ready")),
+    str.view(string.from_int((time.monotonic_ns()-started)/1000000000)))
+  let request_path=path.join(str.view(folder),"request.json")
+  let response_path=path.join(str.view(folder),"response.json")
+  var last=time.monotonic_ns()
+  var answered:u64=0
+  loop {
+    if exists(str.view(release)) {break}
+    if (time.monotonic_ns()-last)/1000000000 >= owned.idle_seconds {break}
+    if exists(str.view(request_path)) {
+      let source=match files.read_text(str.view(request_path)) {ok(value)=>value,err(_)=>string.new(),}
+      let _=files.remove(str.view(request_path))
+      match decode_request(str.view(source)) {
+        err(message)=>{var bad=failure(str.view(message))
+          write_outcome(str.view(response_path),bad)},
+        ok(value)=>{var request=value
+          if request.model!=owned.model {
+            var other=failure("Qwen worker holds another model; it closes so the chosen one can open")
+            write_outcome(str.view(response_path),other)
+            break
+          }
+          var outcome=answer(context,stream,captioner,request)
+          // A long conversation (or many pictures) outgrew the open context: reopen with twice the room.
+          loop {
+            if outcome.succeeded or context_tokens >= 131072 { break }
+            if not text.contains(struct.borrow(outcome,field=message),"exceeds the open limit") { break }
+            let _=engine.close_captioner(stream,captioner)
+            context_tokens=context_tokens*2
+            captioner=match engine.open_captioner(context,stream,sources,profile.for_model(owned.model),context_tokens,false) {
+              ok(value)=>value,
+              err(message)=>{var lost=failure(str.view(message))
+                write_outcome(str.view(response_path),lost)
+                let _=agpu.close_stream(stream)
+                let _=agpu.close(context)
+                let _=files.write_text(str.view(closed),str.view(string.from_int(answered)))
+                return failure(str.view(message))},
+            }
+            outcome=answer(context,stream,captioner,request)
+          }
+          write_outcome(str.view(response_path),outcome)
+          answered=answered+1},
+      }
+      last=time.monotonic_ns()
+    }
+    time.sleep_ms(50)
+  }
+  let _=engine.close_captioner(stream,captioner)
+  let _=agpu.close_stream(stream)
+  let _=agpu.close(context)
+  let _=files.write_text(str.view(closed),str.view(string.from_int(answered)))
+  Outcome {succeeded:true,response:string.new(),message:string.copy("Qwen worker closed"),
+    input_tokens:0,output_tokens:0,peak_device_bytes:0,fully_unloaded:true}
+}
+
+pub type AskJob = struct {request:prompt.Request,folder:string}
+
+// One request to the kept-loaded worker: the window's prompt_jobs task, returning run()'s Outcome.
+pub fn ask(job:AskJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,time} {
+  var owned=job
+  let folder=string.copy(struct.borrow(owned,field=folder))
+  let request_path=path.join(str.view(folder),"request.json")
+  let response_path=path.join(str.view(folder),"response.json")
+  let _=files.remove(str.view(response_path))
+  let encoded=match encode_request(struct.borrow(owned,field=request)) {ok(value)=>value,err(message)=>{return failure(str.view(message))},}
+  let staged=text.concat(str.view(request_path),".part")
+  if not result.is_ok(files.write_text(str.view(staged),str.view(encoded))) {return failure("Could not hand the request to the Qwen worker")}
+  let _=files.rename(str.view(staged),str.view(request_path))
+  let asked=time.monotonic_ns()
+  loop {
+    if (time.monotonic_ns()-asked)/1000000000 >= 3600 { break }
+    if exists(str.view(response_path)) {
+      let source=match files.read_text(str.view(response_path)) {ok(value)=>value,err(_)=>{return failure("Qwen worker answer unreadable")},}
+      let _=files.remove(str.view(response_path))
+      var wire:WireOutcome=match WireOutcome_decode(str.view(source)) {ok(value)=>value,err(_)=>{return failure("Qwen worker answer does not match its schema")},}
+      return Outcome {succeeded:wire.succeeded,response:string.copy(struct.borrow(wire,field=response)),
+        message:string.copy(struct.borrow(wire,field=message)),input_tokens:wire.input_tokens,
+        output_tokens:wire.output_tokens,peak_device_bytes:wire.peak_device_bytes,fully_unloaded:false}
+    }
+    if exists(str.view(path.join(str.view(folder),"closed"))) {
+      let reason=match files.read_text(str.view(path.join(str.view(folder),"failed"))) {ok(value)=>value,err(_)=>string.copy("the Qwen worker closed"),}
+      let _=files.remove(str.view(request_path))
+      return failure(str.view(text.concat("Qwen did not answer: ",str.view(reason))))
+    }
+    time.sleep_ms(50)
+  }
+  let _=files.remove(str.view(request_path))
+  failure("Qwen did not answer within an hour")
 }

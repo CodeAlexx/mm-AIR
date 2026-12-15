@@ -117,10 +117,18 @@ def main():
                 wait(lambda: any(text(w).startswith('Resident BF16 language') for w in windows(host)),
                      'Installed 4B model was unavailable')
                 click('Prompt')
-                wait(lambda: user.IsWindowVisible(button('Run Qwen')), 'Prompt Lab page did not open')
-                run = button('Run Qwen')
+                wait(lambda: user.IsWindowVisible(button('Send')), 'Prompt Lab page did not open')
+                run = button('Send')
                 wait(lambda: user.IsWindowEnabled(run), 'Installed 4B model was unavailable')
-                editor = next(w for w in windows(host) if kind(w)=='Edit' and text(w)=='Expand this into a cinematic H3 prompt.')
+                # The message box starts empty: it is the visible Edit whose bottom edge is nearest above the Send row.
+                def rect(window):
+                    box = W.RECT(); user.GetWindowRect(window, C.byref(box)); return box
+                send_top = rect(run).top
+                editor = min((w for w in windows(host) if kind(w)=='Edit' and user.IsWindowVisible(w) and rect(w).bottom <= send_top),
+                             key=lambda w: send_top-rect(w).bottom)
+                assert text(editor)=='', text(editor)
+                # Talk off: Send writes the result into Current workprint, which these checks read.
+                click('Talk')
                 output_editor = next(w for w in windows(host) if kind(w)=='Edit' and text(w)=='Your current production-ready result will appear here.')
 
                 def new_session():
@@ -130,7 +138,7 @@ def main():
                 def infer(instruction):
                     replace(editor, instruction)
                     started = time.monotonic()
-                    click('Run Qwen')
+                    click('Send')
                     wait(lambda: user.IsWindowEnabled(button('Cancel')) and not user.IsWindowEnabled(run), 'Request did not start')
                     wait(lambda: user.IsWindowEnabled(run), 'Prompt inference timed out', 1200)
                     labels = [text(w) for w in windows(host)]
@@ -156,7 +164,7 @@ def main():
                 click('Prompt')
                 new_session()
                 replace(editor, 'Write a long detailed description of a sailing boat.')
-                click('Run Qwen')
+                click('Send')
                 wait(lambda: user.IsWindowEnabled(button('Cancel')), 'Cancellation request did not start')
                 click('Cancel')
                 wait(lambda: user.IsWindowEnabled(run), 'Cancellation did not finish', 120)

@@ -373,7 +373,7 @@ assert 'desk.clear_video(session,"result_video")' in main
 assert tree.find(".//object[@id='result_preview_overlay']//object[@id='result_video']/style/class[@name='video-fullscreen']") is not None
 assert tree.find(".//object[@class='GtkOverlay']/child/object[@id='movie_monitor_video']/style/class[@name='video-fullscreen']") is not None
 assert 'gen_use_image_reference' in main
-assert 'task.spawn(work,fn=prompt_lab.run)' in main
+assert 'array.push(prompt_pending,work)' in main
 assert 'prompt_lab.cancel' in main
 assert 'Cancelling Qwen; H3 remains blocked until teardown completes' in main
 for widget in ("gen_character_sheet_mode", "gen_character_sheet_style",
@@ -510,7 +510,16 @@ assert 'movie.record_take_at' in main
 assert 'movie.stitch' in main
 assert 'desk.activate(session,"queue_take")' in main
 assert 'id == "prepare_director"' in main
-assert 'task.spawn(work,fn=prompt_lab.run)' in main
+assert 'array.push(prompt_pending,work)' in main
+# Kept-loaded Qwen: requests go to one worker; every picture/video job start frees it first.
+assert 'fn=prompt_lab.serve' in main and 'fn=prompt_lab.ask' in main
+assert 'fn=prompt_lab.run)' not in main
+# ...but a Qwen message itself must not close the kept Qwen (it would reload for every message).
+for _queued in re.finditer(r'array\.push\(prompt_pending,', main):
+    assert 'free_kept_qwen(' not in main[max(0, _queued.start() - 1200):_queued.start()], main[_queued.start():_queued.start() + 60]
+for _spawn in re.finditer(r'array\.push\((generations|auto_mask_jobs|video_swap_jobs|people_jobs), *task\.spawn', main):
+    _before = main[max(0, _spawn.start() - 1200):_spawn.start()]
+    assert 'free_kept_qwen(' in _before, main[_spawn.start():_spawn.start() + 90]
 for excluded in ("Klein", "Flux", "SDXL", "Z-Image", "Wan"):
     assert not re.search(rf"\b{re.escape(excluded)}\b", ui, re.IGNORECASE), excluded
 
