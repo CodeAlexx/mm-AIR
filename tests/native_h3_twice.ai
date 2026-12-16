@@ -1,5 +1,7 @@
 // Two H3 generations in one process through the UI's worker (second-Generate regression).
-// Usage: native-h3-twice PARAMETERS.json; outputs get -1/-2 before the extension.
+// Usage: native-h3-twice FIRST.json SECOND.json
+// Stop-then-Generate gate: MM_AIR_TEST_CANCEL_FILE / MM_AIR_TEST_CANCEL_ON / MM_AIR_TEST_CANCEL_DELAY_MS stop
+// round 1 (as native-h3-generate does); round 2 starts the moment round 1 returns. Lines carry their time.
 module app.mm_air.tests.native_h3_twice
 import "../generate.ai" as generation
 import "../parameters.ai" as parameters
@@ -7,10 +9,31 @@ import std.channel as channel
 import std.files as files
 import std.text as text
 
-fn run_once(config:ref<generation.Configuration>,state:ref<parameters.H3Parameters>,round:u64)->i32
+fn stamp(started_ns:u64) -> unit effects {alloc,io.write,time} {
+  io.write("[")
+  io.write(string.from_int((time.monotonic_ns()-started_ns)/1000000))
+  io.write(" ms] ")
+}
+
+fn run_once(config:ref<generation.Configuration>,state:ref<parameters.H3Parameters>,round:u64,started_ns:u64)->i32
     effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,net,process,thread,time} {
   var receiver=match channel.open(128,1024){ok(v)=>v,err(_)=>{return 3},}
-  var job=match generation.h3_job(config,struct.borrow(state,field=request),struct.borrow(state,field=loras),channel.ticket(receiver)){
+  // Both rounds are armed with a stop file, as the UI arms every generation; only round 1 is stopped.
+  var cancel_file:string=match env.get("MM_AIR_TEST_CANCEL_FILE"){some(v)=>v,none=>string.new(),}
+  if round!=1 and str.len(str.view(cancel_file))!=0{string.append(cancel_file,".round2")}
+  let cancel_on:string=match env.get("MM_AIR_TEST_CANCEL_ON"){some(v)=>v,none=>string.new(),}
+  let cancel_delay_ms:u64=match env.get("MM_AIR_TEST_CANCEL_DELAY_MS"){some(v)=>match text.parse_u64(str.view(v)){
+    some(n)=>n,none=>0,},none=>0,}
+  var ticket=channel.ticket(receiver)
+  if str.len(str.view(cancel_file))!=0{
+    let _=files.remove(str.view(cancel_file))
+    struct.set(ticket,string.copy(str.view(cancel_file)),field=cancel_path)}
+  var cancel_at_ns:u64=0
+  var cancelled_ns:u64=0
+  stamp(started_ns)
+  io.write(text.concat("round ",string.from_int(cast.sat(round))))
+  io.write(" start\n")
+  var job=match generation.h3_job(config,struct.borrow(state,field=request),struct.borrow(state,field=loras),ticket){
     ok(v)=>v,err(p)=>{io.ewrite(p)
       let _=channel.close(receiver)
       return 2},}
@@ -20,21 +43,36 @@ fn run_once(config:ref<generation.Configuration>,state:ref<parameters.H3Paramete
     loop{
       match channel.recv_now(receiver,time.monotonic_ns()){
         ok(value)=>match value{some(message)=>{var update=message
-          match channel.text_of(update){some(note)=>{io.write(note)
-            io.write("\n")},none=>{},}},none=>{},},err(_)=>{},
+          match channel.text_of(update){some(note)=>{stamp(started_ns)
+            io.write(note)
+            io.write("\n")
+            if round==1 and cancel_at_ns==0 and str.len(str.view(cancel_file))!=0 and text.contains(str.view(note),str.view(cancel_on)){
+              cancel_at_ns=time.monotonic_ns()+cancel_delay_ms*1000000}},none=>{},}},none=>{},},err(_)=>{},
       }
+      if cancel_at_ns!=0 and cancelled_ns==0 and time.monotonic_ns()>=cancel_at_ns{
+        match files.write_text(str.view(cancel_file),"cancelled\n"){ok(_)=>{},err(_)=>{},}
+        cancelled_ns=time.monotonic_ns()
+        stamp(started_ns)
+        io.write("STOP REQUESTED\n")}
       match task.wait_any(jobs,0){some(_)=>{
         var finished=task.join(option.unwrap(array.pop(jobs)))
+        stamp(started_ns)
+        if cancelled_ns!=0{
+          io.write("STOP TO RETURN ms=")
+          io.write(string.from_int((time.monotonic_ns()-cancelled_ns)/1000000))
+          io.write("\n")
+          stamp(started_ns)}
         io.write(text.concat("round ",string.from_int(cast.sat(round))))
         io.write(": ")
         io.write(finished.message)
         io.write("\n")
-        if finished.succeeded{code=0}
+        if finished.succeeded or cancelled_ns!=0{code=0}
         break
       },none=>{time.sleep_ms(10)},}
     }
   }
   let _=channel.close(receiver)
+  if str.len(str.view(cancel_file))!=0{let _=files.remove(str.view(cancel_file))}
   code
 }
 
@@ -45,13 +83,14 @@ pub fn main(args:view<str>)->i32
   var config=match generation.configuration(){ok(v)=>v,err(p)=>{io.ewrite(p)
     return 2},}
   var round:u64=1
+  let started_ns=time.monotonic_ns()
   loop{
     if round>2{break}
     let source=match files.read_text(view.get(args,round)){ok(v)=>v,err(p)=>{io.ewrite(p.message)
       return 2},}
     var state=match parameters.decode_h3(source){ok(v)=>v,err(p)=>{io.ewrite(p)
       return 2},}
-    let code=run_once(config,state,round)
+    let code=run_once(config,state,round,started_ns)
     if code!=0{return code}
     round=round+1
   }
