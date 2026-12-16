@@ -508,6 +508,21 @@ fn answer(context:ref<GpuContext>,stream:ref<GpuStream>,captioner:ref<engine.Cap
   }
 }
 
+/// Deletes a finished kept-worker folder (its marker and request files, then the folder). Only call it after
+/// the worker task has been joined: a running worker and its successor read these markers.
+pub fn remove_worker_folder(folder: str) -> unit effects {alloc,fs.meta,fs.read,fs.write} {
+  if str.len(folder) == 0 { return () }
+  var names: array<string> = match files.list_dir(folder) {ok(value)=>value,err(_)=>{return ()},}
+  var i: u64 = 0
+  loop {
+    if i >= array.len(names) { break }
+    let _ = fs.remove(str.view(path.join(folder,str.view(array.borrow(names,i)))))
+    i = i + 1
+  }
+  let _ = fs.remove(folder)
+  ()
+}
+
 // The kept-loaded worker. Waits for `after` (the previous worker's "closed") before it opens the GPU, writes
 // "ready" (or "failed" with the reason), answers request.json files with response.json, and closes on "release",
 // on a request for another model, or after idle_seconds. Always ends by writing "closed".

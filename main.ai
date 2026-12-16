@@ -2572,6 +2572,7 @@ pub fn main(args: view<str>) -> i32
     var prompt_worker_folder: string = string.new()
     var prompt_worker_model: prompt_types.ModelChoice = prompt_types.ModelChoice.Qwen3VL4B
     var prompt_worker_directory: string = string.new()
+    var prompt_spawned_folders: array<string> = []
     var prompt_worker_serial: u64 = 0
     var prompt_other_gpu: u64 = 0
     var auto_mask_jobs:array<task<auto_mask.Outcome>> = array.new()
@@ -2708,11 +2709,18 @@ pub fn main(args: view<str>) -> i32
               }
             } else {
               if array.len(prompt_workers) == 0 {
+                // No worker task is alive, so every earlier worker folder is finished: delete them.
+                loop {
+                  if array.len(prompt_spawned_folders) == 0 { break }
+                  let old = option.unwrap(array.pop(prompt_spawned_folders))
+                  prompt_lab.remove_worker_folder(str.view(old))
+                }
                 prompt_worker_serial = prompt_worker_serial + 1
                 prompt_worker_folder = path.join(str.view(system.temp_directory()),str.view(text.concat("mm-air-qwen-",
                   str.view(text.concat(str.view(string.from_int(time.monotonic_ns())),str.view(text.concat("-",
                   str.view(string.from_int(prompt_worker_serial)))))))))
                 let _ = files.mkdirs(str.view(prompt_worker_folder))
+                array.push(prompt_spawned_folders,string.copy(str.view(prompt_worker_folder)))
                 prompt_worker_model = wanted
                 prompt_worker_directory = string.copy(str.view(wanted_directory))
                 array.push(prompt_workers,task.spawn(prompt_lab.ServeJob {model:wanted,
@@ -10544,6 +10552,11 @@ pub fn main(args: view<str>) -> i32
     loop {
       if array.len(prompt_workers) == 0 { break }
       let _ = task.join(option.unwrap(array.pop(prompt_workers)))
+    }
+    loop {
+      if array.len(prompt_spawned_folders) == 0 { break }
+      let old = option.unwrap(array.pop(prompt_spawned_folders))
+      prompt_lab.remove_worker_folder(str.view(old))
     }
     if array.len(krea_workers) != 0 {
       let _ = files.write_text(str.view(krea_quit_path),"quit")
