@@ -7,6 +7,7 @@ import std.inference.h3.regional_transform as regional
 
 import std.channel as channel
 import std.tasks as tasks
+import std.interrupt as interrupt
 import std.compute_offload as offload
 import std.draw as draw
 import std.files as files
@@ -2201,6 +2202,9 @@ pub fn prepare_ref2va_inputs(
     var visual: u64 = 0
     loop {
       if visual >= visual_count { break }
+      if channel.cancellation_requested(sender) { let _ = offload.release(held)
+        let _ = offload.close(encoder)
+        return result.err(string.copy("Generation cancelled")) }
       let source_path: str = str.view(array.borrow(
         struct.borrow(job, field=references), visual))
       let kind: media_input.Kind = media_input.classify_path(source_path)
@@ -2257,6 +2261,9 @@ pub fn prepare_ref2va_inputs(
               return result.err(intake_failure(
                 "image preprocess", source_path, str.view(message))) },
           }
+          if channel.cancellation_requested(sender) { let _ = offload.release(held)
+            let _ = offload.close(encoder)
+            return result.err(string.copy("Generation cancelled")) }
           intake_report(sender, "visual", visual, visual_count, source_path,
             "encoding image")
           var video_rows: array<f32> = match vae.encode_keyframe_geometry_stats(
@@ -2354,6 +2361,9 @@ pub fn prepare_ref2va_inputs(
               return result.err(intake_failure(
                 "video preprocess", source_path, str.view(message))) },
           }
+          if channel.cancellation_requested(sender) { let _ = offload.release(held)
+            let _ = offload.close(encoder)
+            return result.err(string.copy("Generation cancelled")) }
           intake_report(sender, "visual", visual, visual_count, source_path,
             "encoding video")
           var video_rows: array<f32> = match vae.encode_video_geometry_stats(
@@ -2541,7 +2551,25 @@ fn clean_scratch(scratch: str) -> unit effects {alloc,fs.write} {
   ()
 }
 
+// Stop takes effect inside the long native phases too: the H3 worker thread is armed with the
+// request's stop signal for the whole generation, so a weight load (the 24 GB text encoder, the
+// transformer block store) and every block acquire end within one block of Stop. The binding is
+// cleared before the outcome goes back, so the final progress message is still delivered.
 fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
+    effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+  let signal: string = channel.cancellation_path(sender)
+  let armed: bool = str.len(str.view(signal)) != 0 and
+    match interrupt.arm(str.view(signal)) { ok(_) => true, err(_) => false }
+  var finished: Outcome = execute_armed(job, sender)
+  if armed { let _ = interrupt.clear() }
+  if not finished.succeeded and channel.cancellation_requested(sender) {
+    return outcome_metrics(false, struct.borrow(finished, field=output), "Generation cancelled",
+      finished.runtime_ms, finished.peak_vram_bytes)
+  }
+  finished
+}
+
+fn execute_armed(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
     effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
   let started_ns=time.monotonic_ns()
   let checkpoint_root: string = match job.model {

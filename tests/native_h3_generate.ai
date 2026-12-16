@@ -35,8 +35,23 @@ pub fn main(args:view<str>)->i32
     io.ewrite(p)
     return 2},}
   var receiver=match channel.open(128,1024){ok(v)=>v,err(_)=>{return 3},}
+  // Stop gate: MM_AIR_TEST_CANCEL_FILE is the request's stop signal (the UI's Stop writes the same kind of file).
+  // MM_AIR_TEST_CANCEL_ON=TEXT writes it MM_AIR_TEST_CANCEL_DELAY_MS after the first progress line containing
+  // TEXT (START: after the job starts); every line is printed with its time so stop-to-return is measured.
+  let cancel_file:string=match env.get("MM_AIR_TEST_CANCEL_FILE"){some(v)=>v,none=>string.new(),}
+  let cancel_on:string=match env.get("MM_AIR_TEST_CANCEL_ON"){some(v)=>v,none=>string.new(),}
+  let cancel_delay_ms:u64=match env.get("MM_AIR_TEST_CANCEL_DELAY_MS"){some(v)=>match text.parse_u64(str.view(v)){
+    some(n)=>n,none=>0,},none=>0,}
+  var ticket=channel.ticket(receiver)
+  if str.len(str.view(cancel_file))!=0{
+    let _=files.remove(str.view(cancel_file))
+    struct.set(ticket,string.copy(str.view(cancel_file)),field=cancel_path)}
+  let started_ns=time.monotonic_ns()
+  var cancel_at_ns:u64=0
+  var cancelled_ns:u64=0
+  if str.view(cancel_on)=="START"{cancel_at_ns=started_ns+cancel_delay_ms*1000000}
   var job=match generation.h3_job(config,struct.borrow(state,field=request),
-      struct.borrow(state,field=loras),channel.ticket(receiver)){ok(v)=>v,err(p)=>{
+      struct.borrow(state,field=loras),ticket){ok(v)=>v,err(p)=>{
     io.ewrite(p)
     let _=channel.close(receiver)
     return 2},}
@@ -67,13 +82,33 @@ pub fn main(args:view<str>)->i32
     loop{
       match channel.recv_now(receiver,time.monotonic_ns()){
         ok(value)=>match value{some(message)=>{var update=message
-          match channel.text_of(update){some(note)=>{io.write(note)
-            io.write("\n")},none=>{},}},none=>{},},err(_)=>{},
+          match channel.text_of(update){some(note)=>{
+            io.write("[")
+            io.write(string.from_int((time.monotonic_ns()-started_ns)/1000000))
+            io.write(" ms] ")
+            io.write(note)
+            io.write("\n")
+            if cancel_at_ns==0 and str.len(str.view(cancel_on))!=0 and text.contains(str.view(note),str.view(cancel_on)){
+              cancel_at_ns=time.monotonic_ns()+cancel_delay_ms*1000000}},none=>{},}},none=>{},},err(_)=>{},
       }
+      if cancel_at_ns!=0 and cancelled_ns==0 and str.len(str.view(cancel_file))!=0 and time.monotonic_ns()>=cancel_at_ns{
+        match files.write_text(str.view(cancel_file),"cancelled\n"){ok(_)=>{},err(_)=>{},}
+        cancelled_ns=time.monotonic_ns()
+        io.write("[")
+        io.write(string.from_int((cancelled_ns-started_ns)/1000000))
+        io.write(" ms] STOP REQUESTED\n")}
       match task.wait_any(jobs,0){some(_)=>{
         var finished=task.join(option.unwrap(array.pop(jobs)))
+        let returned_ns=time.monotonic_ns()
+        io.write("[")
+        io.write(string.from_int((returned_ns-started_ns)/1000000))
+        io.write(" ms] ")
         io.write(finished.message)
         io.write("\n")
+        if cancelled_ns!=0{
+          io.write("STOP TO RETURN ms=")
+          io.write(string.from_int((returned_ns-cancelled_ns)/1000000))
+          io.write("\n")}
         if finished.succeeded{code=0}
         if movie_mode{
           movie.record_take_at(project,project.selected_shot,struct.borrow(finished,field=output),cast.sat(state.request.seed),finished.succeeded)
