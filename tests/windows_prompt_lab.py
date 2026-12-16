@@ -1,6 +1,10 @@
 """Exercise real Prompt Lab inference, cancellation and routing in native Windows.
 
 Developer-only harness with isolated preferences and output. Runs the shared UI.
+
+Usage: windows_prompt_lab.py MM-Air.exe air-ui.exe --receipt FILE [--model-directory D --manifest-directory D] [--direct]
+MM-Air.exe starts air-ui.exe itself (its fourth argument); --direct starts MM-Air.exe with its installed setup.
+Prompt Lab keeps Qwen loaded between messages, so after a reply the residency reads "Qwen loaded · ...".
 """
 import argparse
 import ctypes as C
@@ -16,8 +20,8 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('application', type=Path)
-    parser.add_argument('adapter', type=Path)
+    parser.add_argument('application', type=Path, help='MM-Air.exe')
+    parser.add_argument('adapter', type=Path, help='air-ui.exe (the desktop host MM-Air starts)')
     parser.add_argument('--model-directory', type=Path)
     parser.add_argument('--manifest-directory', type=Path)
     parser.add_argument('--image', type=Path)
@@ -25,6 +29,7 @@ def main():
     parser.add_argument('--direct', action='store_true')
     parser.add_argument('--receipt', type=Path, required=True)
     args = parser.parse_args()
+    assert 'air-ui' not in args.application.name.lower(), 'first argument is MM-Air.exe, second is air-ui.exe'
     user = C.WinDLL('user32', use_last_error=True)
     user.SetProcessDPIAware()
     user.SendMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
@@ -142,11 +147,11 @@ def main():
                     wait(lambda: user.IsWindowEnabled(button('Cancel')) and not user.IsWindowEnabled(run), 'Request did not start')
                     wait(lambda: user.IsWindowEnabled(run), 'Prompt inference timed out', 1200)
                     labels = [text(w) for w in windows(host)]
-                    assert 'Unloaded' in labels, labels
+                    assert any(s.startswith('Qwen loaded') for s in labels), labels
                     metrics = next((s for s in labels if ' in · ' in s and ' out · peak ' in s), None)
                     assert metrics, labels
                     return {'response': text(output_editor), 'metrics': metrics,
-                            'elapsed_seconds': time.monotonic()-started, 'fully_unloaded': True}
+                            'elapsed_seconds': time.monotonic()-started, 'kept_loaded': True}
 
                 new_session()
                 result['text'] = infer('Reply with exactly one word: READY')
@@ -170,9 +175,9 @@ def main():
                 wait(lambda: user.IsWindowEnabled(run), 'Cancellation did not finish', 120)
                 labels = [text(w) for w in windows(host)]
                 assert any('cancelled' in s.lower() for s in labels), labels
-                assert 'Unloaded · request failed' in labels
+                assert any(s.endswith('· request failed') for s in labels), labels
                 assert not list(Path(temporary).parent.glob('mm-air-prompt-cancel-*.signal')), 'Cancellation signal leaked'
-                result['cancelled_and_unloaded'] = True
+                result['cancelled'] = True
                 if args.image:
                     new_session()
                     click('＋ Image / video')

@@ -4237,7 +4237,10 @@ pub fn main(args: view<str>) -> i32
                     }
                   }
                 } else {
-                  let _ = desk.set_text(session,"prompt_residency","Unloaded · request failed")
+                  let _ = desk.set_text(session,"prompt_residency",
+                    if str.len(str.view(prompt_worker_folder)) != 0 and not match files.exists(str.view(path.join(
+                      str.view(prompt_worker_folder),"closed"))) {ok(found)=>found,err(_)=>true,}
+                    {"Qwen loaded · request failed"} else {"Unloaded · request failed"})
                   let _ = desk.set_text(session,"prompt_metrics","No result admitted")
                   let _ = desk.set_text(session,"status",struct.borrow(completed,field=message))
                   let _ = desk.set_text(session,"prompt_status",text.concat("Failed: ",struct.borrow(completed,field=message)))
