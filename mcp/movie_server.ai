@@ -3,6 +3,7 @@
 // mm-air-movie-render worker under the GPU guard. This file is the thin protocol layer over both.
 //
 //   mm-air-movie-mcp [--allow-render] [--output-root DIR] [--gpu-run FILE] [--render-bin FILE] [--cuda-lib DIRS]
+//                    [--scratch DIR]   (Linux and Windows; the GPU guard is Linux's, an empty --gpu-run skips it)
 module app.mm_air.mcp.movie_server
 
 import std.inference.h3.regional_transform as regional
@@ -23,7 +24,7 @@ import "movie_store.ai" as store
 
 type State = struct {
   output_root: string, library: string, jobs: string, takes: string,
-  gpu_run: string, render_bin: string, cuda_lib: string, scratch: string,
+  gpu_run: string, render_bin: string, cuda_lib: string, scratch: string, program: string,
   allow_render: bool, fixture: bool, initialized: bool, startup: array<string>
 }
 
@@ -261,7 +262,7 @@ fn contains_id(values: ref<array<u64>>, id: u64) -> bool effects {} {
 fn job_dir(s: ref<State>, d: ref<json.Document>) -> result<string, string> effects {alloc, fs.meta} {
   match try text_arg(d, 0, "job") {
     some(name) => {
-      if not str.starts_with(str.view(name), "job-") or text.contains(str.view(name), "/") {
+      if not str.starts_with(str.view(name), "job-") or text.contains(str.view(name), "/") or text.contains(str.view(name), "\\") {
         return result.err("job must be a job name from movie_render or movie_status") }
       let dir: string = path.join(str.view(s.jobs), str.view(name))
       let found: bool = match files.is_dir(str.view(dir)) { ok(v) => v, err(_) => false, }
@@ -535,39 +536,15 @@ fn policy_text(d: ref<json.Document>, key: str, allowed: ref<array<string>>) -> 
   result.err(text.concat(key, text.concat(" must be one of: ", str.view(text.join(allowed, ", ")))))
 }
 
+// The render must outlive this MCP session, so a detached copy of this program (`--launch-job`) runs it
+// through std.process with DIR as the record root: DIR/pid is the launcher's target, its own output goes to
+// DIR/out and DIR/err. No command shell is assembled here and both hosts take the same argv path.
 fn launch(s: ref<State>, dir: str) -> result<unit, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
-  // The launcher records its process group so movie_stop can reach every process of the job. Under the GPU
-  // guard the worker gets a session of its own, so it records its group too (dir/worker/pid).
-  // spawn_detached's process is not a group leader, so the launcher starts its own session first.
-  let launcher: str = "exec setsid /bin/sh -c 'd=$1; shift; echo \"-$$\" > \"$d/pid\"; exec \"$@\" > \"$d/launcher.log\" 2>&1' mm-air-movie-session \"$@\""
-  var argv: array<string> = [text.copy("/bin/sh"), text.copy("-c"), text.copy(launcher), text.copy("mm-air-movie"), text.copy(dir)]
-  let log: string = store.log_file(dir)
-  let worker: string = store.worker_root(dir)
-  match files.mkdirs(str.view(worker)) { ok(_) => {}, err(problem) => { return result.err(string.copy(problem.message)) }, }
+  match files.mkdirs(str.view(store.worker_root(dir))) { ok(_) => {}, err(problem) => { return result.err(string.copy(problem.message)) }, }
   match files.mkdirs(str.view(s.scratch)) { ok(_) => {}, err(_) => {}, }
-  if s.fixture {
-    array.push(argv, text.copy("/bin/sh"))
-    array.push(argv, text.copy("-c"))
-    array.push(argv, text.copy("w=$1; l=$2; shift 2; echo \"-$$\" > \"$w/pid\"; exec \"$@\" >> \"$l\" 2>&1"))
-    array.push(argv, text.copy("mm-air-movie-worker"))
-    array.push(argv, string.copy(str.view(worker)))
-    array.push(argv, string.copy(str.view(log)))
-  } else {
-    array.push(argv, string.copy(str.view(s.gpu_run)))
-    array.push(argv, string.copy(str.view(log)))
-    array.push(argv, text.copy("--"))
-    array.push(argv, text.copy("/bin/sh"))
-    array.push(argv, text.copy("-c"))
-    array.push(argv, text.copy("w=$1; shift; echo \"-$$\" > \"$w/pid\"; exec \"$@\""))
-    array.push(argv, text.copy("mm-air-movie-worker"))
-    array.push(argv, string.copy(str.view(worker)))
-  }
-  array.push(argv, text.copy("/usr/bin/env"))
-  array.push(argv, text.concat("LD_LIBRARY_PATH=", str.view(s.cuda_lib)))
-  array.push(argv, text.concat("TMPDIR=", str.view(s.scratch)))
-  array.push(argv, string.copy(str.view(s.render_bin)))
-  array.push(argv, text.copy("--job"))
-  array.push(argv, text.copy(dir))
+  var argv: array<string> = [string.copy(str.view(s.program)), text.copy("--launch-job"), text.copy(dir),
+    string.copy(str.view(s.render_bin)), string.copy(str.view(s.scratch)), string.copy(str.view(s.cuda_lib)),
+    if s.fixture { string.new() } else { string.copy(str.view(s.gpu_run)) }]
   match proc.spawn_detached(argv) {
     ok(_) => {}, err(problem) => { return result.err(text.concat("The render could not be started: ", fs.error.message(problem))) },
   }
@@ -575,6 +552,49 @@ fn launch(s: ref<State>, dir: str) -> result<unit, string> effects {alloc, fs.me
     some(_) => result.ok(()),
     none => result.err("The render launcher did not start; see movie_logs"),
   }
+}
+
+// `mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN`, started detached by launch().
+// Linux: std.process starts the job in a session of its own and records `-PGID` in DIR/pid, so movie_stop
+// reaches the GPU lock waiter and the guard; the guard starts the worker in a further session, and the worker
+// records that group in DIR/worker/pid (--record). An empty GPU_RUN (the test fixture, or a host without the
+// guard) runs the worker directly. Windows: std.process keeps the child itself; DIR/pid and DIR/native-active
+// mark it and movie_stop's request (DIR/stop) ends it. CUDA_LIB is LD_LIBRARY_PATH on Linux and is put in
+// front of PATH on Windows.
+fn launch_job(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  if view.len(args) != 7 { io.ewrite("usage: mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN\n")
+    return 2 }
+  let dir: str = view.get(args, 2)
+  let render_bin: str = view.get(args, 3)
+  let scratch: str = view.get(args, 4)
+  let cuda_lib: str = view.get(args, 5)
+  let gpu_run: str = view.get(args, 6)
+  let windows: bool = system.platform() == "windows"
+  var argv: array<string> = []
+  if str.len(gpu_run) != 0 {
+    array.push(argv, text.copy(gpu_run))
+    array.push(argv, store.log_file(dir))
+    array.push(argv, text.copy("--"))
+  }
+  array.push(argv, text.copy(render_bin))
+  array.push(argv, text.copy("--job"))
+  array.push(argv, text.copy(dir))
+  if not windows {
+    array.push(argv, text.copy("--record"))
+    array.push(argv, store.worker_root(dir))
+  }
+  var job: proc.Plan = proc.with_env(proc.plan(argv, dir), "TMPDIR", scratch)
+  if str.len(cuda_lib) != 0 {
+    if windows {
+      var dirs: array<string> = text.split(cuda_lib, system.path_list_separator())
+      job = proc.with_path_prefix(job, dirs)
+    } else {
+      job = proc.with_env(job, "LD_LIBRARY_PATH", cuda_lib)
+    }
+  }
+  var exit: proc.Exit = proc.start(job)
+  if not exit.launched { return 1 }
+  if exit.signal != 0 { 128 + exit.signal } else { exit.code }
 }
 
 fn render(s: ref<State>, d: ref<json.Document>) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
@@ -885,7 +905,7 @@ fn tool(s: ref<State>, name: str, args: str) -> result<string, string>
     var allowed: array<string> = ["name", "title", "project_json", "make_current"]
     try only_keys(d, 0, allowed, "the arguments")
     let requested: string = match try text_arg(d, 0, "name") { some(v) => v, none => { return result.err("name is required: the new project's file name") }, }
-    if str.len(text.trim(str.view(requested))) == 0 or text.contains(str.view(requested), "/") or str.starts_with(str.view(requested), ".") {
+    if str.len(text.trim(str.view(requested))) == 0 or text.contains(str.view(requested), "/") or text.contains(str.view(requested), "\\") or text.contains(str.view(requested), ":") or str.starts_with(str.view(requested), ".") {
       return result.err("name must be a plain file name") }
     let file: string = try store.project_path(str.view(s.library), str.view(requested))
     let present: bool = match files.exists(str.view(file)) { ok(v) => v, err(_) => true, }
@@ -988,8 +1008,15 @@ fn tool(s: ref<State>, name: str, args: str) -> result<string, string>
     var w: codec.Writer = codec.writer()
     codec.begin_object(w)
     codec.field_text(w, "job", str.view(path.basename(str.view(dir))))
-    codec.field_text(w, "log", str.view(proc.tail(str.view(store.log_file(str.view(dir))), limit)))
-    codec.field_text(w, "launcher", str.view(proc.tail(str.view(path.join(str.view(dir), "launcher.log")), 4096)))
+    // Under the GPU guard the worker writes to DIR/log and DIR/out holds the launcher's own output; without
+    // the guard (test fixture, Windows) the worker is the launcher's child and writes DIR/out.
+    let guarded: string = proc.tail(str.view(store.log_file(str.view(dir))), limit)
+    let guard_used: bool = str.len(str.view(guarded)) != 0
+    codec.field_text(w, "log", str.view(if guard_used { guarded } else { proc.stdout_tail(str.view(dir), limit) }))
+    var launcher: string = proc.tail(str.view(proc.launch_path(str.view(dir))), 4096)
+    string.append(launcher, str.view(proc.stderr_tail(str.view(dir), 4096)))
+    if guard_used { string.append(launcher, str.view(proc.stdout_tail(str.view(dir), 4096))) }
+    codec.field_text(w, "launcher", str.view(launcher))
     codec.end_object(w)
     return result.ok(finish(w))
   }
@@ -1163,21 +1190,23 @@ fn handle(s: ref<State>, body: str) -> unit effects {alloc, env, fs.meta, fs.rea
 }
 
 pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  if view.len(args) > 1 and view.get(args, 1) == "--launch-job" { return launch_job(args) }
   let home: string = match system.home_directory() { some(v) => v, none => string.new(), }
   let program: string = match system.executable_path() { ok(v) => v, err(_) => string.new(), }
+  // Linux defaults are this machine's GPU guard and CUDA folders; Windows has no guard and finds CUDA on PATH
+  // (set --gpu-run / --cuda-lib to use others).
+  let linux: bool = system.platform() == "linux"
   var s: State = State {output_root: string.new(), library: string.new(), jobs: string.new(), takes: string.new(),
-    gpu_run: path.join(str.view(home), "h3-air/bin/gpu-run.sh"),
-    render_bin: path.join(str.view(path.dirname(str.view(program))), "mm-air-movie-render"),
-    cuda_lib: text.concat(str.view(path.join(str.view(home), "cuda/13.2/lib")), text.concat(":", str.view(path.join(str.view(home), "cuda/cudnn-9.27/lib")))),
-    scratch: path.join(str.view(home), "mm-air-scratch"),
+    gpu_run: if linux { path.join(str.view(home), "h3-air/bin/gpu-run.sh") } else { string.new() },
+    render_bin: path.join(str.view(path.dirname(str.view(program))), str.view(system.executable_name("mm-air-movie-render"))),
+    cuda_lib: if linux { text.concat(str.view(path.join(str.view(home), "cuda/13.2/lib")), text.concat(":", str.view(path.join(str.view(home), "cuda/cudnn-9.27/lib")))) } else { string.new() },
+    scratch: path.join(str.view(home), "mm-air-scratch"), program: string.copy(str.view(program)),
     allow_render: false, fixture: false, initialized: false, startup: []}
   var requested_root: string = string.new()
   var i: u64 = 1
   loop { if i >= view.len(args) { break }
     let flag: str = view.get(args, i)
     if flag == "--allow-render" {
-      if system.platform() != "linux" { io.ewrite("The movie render worker launcher requires Linux\n")
-        return 2 }
       struct.set(s, true, field=allow_render)
       i += 1
       continue }
@@ -1211,7 +1240,7 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
     let worker_found: bool = match files.is_file(str.view(s.render_bin)) { ok(v) => v, err(_) => false, }
     if not worker_found { array.push(struct.borrow(s, field=startup), text.concat("render worker not found: ", str.view(s.render_bin))) }
     let guard_found: bool = match files.is_file(str.view(s.gpu_run)) { ok(v) => v, err(_) => false, }
-    if not guard_found and not s.fixture { array.push(struct.borrow(s, field=startup), text.concat("GPU guard not found: ", str.view(s.gpu_run))) }
+    if not guard_found and not s.fixture and str.len(str.view(s.gpu_run)) != 0 { array.push(struct.borrow(s, field=startup), text.concat("GPU guard not found: ", str.view(s.gpu_run))) }
   }
   var reader: console.Reader = console.stdin_lines(4194304)
   loop {

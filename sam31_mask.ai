@@ -12,6 +12,7 @@ import std.files as files
 import std.media as media
 import std.path as path
 import std.process as proc
+import std.testing as testing
 import std.text as text
 
 pub type Job = struct {
@@ -45,8 +46,9 @@ fn check(arguments:array<string> own,message:str)->result<unit,string>
 
 fn still_frames()->u64 effects{}{6}
 
+// Our own probe folder, removed without an external `rm` so it works on Windows too.
 fn clean(directory:str)->unit effects{alloc,fs.meta,fs.read,fs.write,process}{
-  let _=proc.check(["rm","-rf",string.copy(directory)])
+  let _=testing.remove_path(directory,8)
   ()
 }
 
@@ -247,7 +249,9 @@ pub fn run_prompts_pick(job:Job own,fallbacks:array<string> own,person:ref<pick.
   let started=time.monotonic_ns()
 
   let token=str.view(string.from_int(time.monotonic_ns()))
-  let probe_root=path.join("/tmp",text.concat("air-sam31-mask-probe-",token))
+  // Probe beside the mask output (a folder the caller chose), not a fixed /tmp: Windows has none.
+  let probe_root=path.join(str.view(path.dirname(struct.borrow(owned,field=raw_output))),
+    text.concat("air-sam31-mask-probe-",token))
   var info=match media.probe("/nonexistent/air-image-provider",
       struct.borrow(owned,field=source),str.view(probe_root)){
     ok(value)=>value,err(message)=>{return failed(str.view(message))}}

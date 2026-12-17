@@ -233,7 +233,8 @@ def main():
 
         # stop now: a worker that never finishes, ended through its process group
         slow = root / 'slow-worker.sh'
-        slow.write_text('#!/bin/sh\nsleep 300\n')
+        # Called as `--job DIR --record WORKER_ROOT`; it records its group as mm-air-movie-render does.
+        slow.write_text('#!/bin/sh\necho "-$$" > "$4/pid"\nexec sleep 300\n')
         slow.chmod(0o755)
         c = Client(server, root, ['--test-fixture', '--allow-render', '--render-bin', str(slow)])
         c.initialize()

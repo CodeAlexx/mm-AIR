@@ -228,7 +228,7 @@ fn load_track(session: ref<desk.Session>, st: ref<State>, source: str)
 }
 
 fn selected_file(st: ref<State>, root: str) -> string effects {alloc,env,fs.meta,fs.read} {
-  let base: string = if str.len(root) != 0 and str.starts_with(root, "/") { string.copy(root) }
+  let base: string = if str.len(root) != 0 and path.is_absolute(root) { string.copy(root) }
     else { match files.cwd() { ok(here) => path.join(str.view(here), root), err(_) => string.copy(root), } }
   let folder: string = path.join(str.view(path.join(str.view(base), "audio-chop")), str.view(st.stem))
   chop_io.segment_name(str.view(folder), str.view(st.stem), st.selected)

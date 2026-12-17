@@ -12,6 +12,7 @@ import "../.air/deps/h3_repair/motion.ai" as motion
 import "../.air/deps/h3_repair/plan.ai" as repair_plan
 import std.channel as channel
 import std.files as files
+import std.system as system
 
 fn fail(message:str)->i32 effects{io.write}{
   io.ewrite(message)
@@ -30,7 +31,7 @@ pub fn main(args:view<str>)->i32
   let output=view.get(args,3)
   var configuration=match generation.configuration(){ok(value)=>value,
     err(message)=>{return fail(str.view(message))}}
-  var facts=match repair_runtime.inspect(source,"/tmp"){ok(value)=>value,
+  var facts=match repair_runtime.inspect(source,str.view(system.temp_directory())){ok(value)=>value,
     err(message)=>{return fail(str.view(message))}}
   var geometry=match media.geometry(facts.frames,facts.width,facts.height){
     ok(value)=>value,err(problem)=>{var held=problem

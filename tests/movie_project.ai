@@ -2,6 +2,8 @@ module app.mm_air.tests.movie_project
 import "../movie_project.ai" as movie
 import "h3_presets_fixture.ai" as fixture
 import std.inference.h3.request as h3
+import std.path as path
+import std.system as system
 import std.text as text
 
 pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.read,fs.write,io.write,process,time}{
@@ -89,12 +91,14 @@ pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.read,fs.write,io.w
   if not text.contains(str.view(encoded),"serenity.h3.movie.v1"){panic "project schema"}
   let manifest=match movie.edit_manifest(project){ok(value)=>value,err(_)=>{panic "manifest"}}
   if not text.contains(str.view(manifest),"serenity.h3.edit.v1"){panic "edit schema"}
-  let filename="/tmp/mm-air-movie-project-test.json"
+  // Real files go to the host's temp folder (TMPDIR, else TEMP/TMP on Windows, else /tmp).
+  let scratch=system.temp_directory()
+  let filename=path.join(str.view(scratch),"mm-air-movie-project-test.json")
   match movie.save(project,filename){ok(_)=>{},err(_)=>{panic "save"}}
-  let library_root="/tmp/mm-air-movie-library-test"
+  let library_root=path.join(str.view(scratch),"mm-air-movie-library-test")
   match movie.save_library_selection(library_root,filename){
     ok(_)=>{},err(_)=>{panic "save library selection"}}
-  if movie.selected_library_path(library_root,"/tmp/missing")!=filename{
+  if movie.selected_library_path(str.view(library_root),str.view(path.join(str.view(scratch),"missing")))!=filename{
     panic "restore library selection"}
   var restored=match movie.load(filename){ok(value)=>value,err(_)=>{panic "load"}}
   if array.len(struct.borrow(restored,field=shots))!=3{panic "roundtrip shots"}
@@ -117,7 +121,7 @@ pub fn main(args:view<str>)->i32 effects{alloc,env,fs.meta,fs.read,fs.write,io.w
     movie.set_duration(project,1,1.0)
     movie.record_take_at(project,0,view.get(args,1),42,true)
     movie.record_take_at(project,1,view.get(args,2),43,true)
-    match movie.stitch(project,"/tmp/mm-air-movie-stitch.mp4","/tmp"){
+    match movie.stitch(project,str.view(path.join(str.view(scratch),"mm-air-movie-stitch.mp4")),str.view(scratch)){
       ok(_)=>{},err(_)=>{panic "stitch"}}
   }
   0

@@ -117,7 +117,7 @@ pub fn entries() -> array<Entry> effects {alloc,env,fs.meta,fs.read} {
     }
     i = i + 1
   }
-  match env.get("HOME") {some(home)=>{if home != "" {array.push(roots,path.join(home,"models"))}},none=>{},}
+  match system.home_directory() {some(home)=>{if home != "" {array.push(roots,path.join(home,"models"))}},none=>{},}
   match env.get("USERPROFILE") {some(home)=>{if home != "" {array.push(roots,path.join(home,"models"))}},none=>{},}
   i = 0
   loop {

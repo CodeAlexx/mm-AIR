@@ -13,6 +13,7 @@ import std.channel as channel
 import std.files as files
 import std.path as path
 import std.text as text
+import std.system as system
 
 fn fail(message:str)->i32 effects{io.write}{io.ewrite(message)
   io.ewrite("\n")
@@ -47,7 +48,7 @@ pub fn main(args:view<str>)->i32
     return fail(problem.message)}}
   var configuration=match generation.configuration(){ok(value)=>value,
     err(message)=>{return fail(str.view(message))}}
-  var facts=match repair_runtime.inspect(source,"/tmp"){ok(value)=>value,
+  var facts=match repair_runtime.inspect(source,str.view(system.temp_directory())){ok(value)=>value,
     err(message)=>{return fail(str.view(message))}}
   var index:u64=0
   loop{if index>=5{break}

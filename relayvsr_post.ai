@@ -9,6 +9,7 @@ import "runtime_config.ai" as runtime_config
 import std.codec as codec
 import std.files as files
 import std.path as path
+import std.system as system
 import std.text as text
 
 // variant: 0 = 2x, 1 = 4x. size_mode: 0 = native scale, 1 = same size.
@@ -36,7 +37,7 @@ pub fn directory(variant:u32)->result<string,string> effects {alloc,env,fs.read,
   match try runtime_config.value(key_name(variant)){
     some(value)=>{if str.len(str.view(value))>0{return result.ok(value)}},
     none=>{},}
-  match env.get("HOME"){
+  match system.home_directory(){
     some(home)=>result.ok(path.join(home,if variant==1{"models/RelayVSR_X4"}
       else{"models/RelayVSR_X2"})),
     none=>result.err(text.concat("Set ",key_name(variant)))}

@@ -5,15 +5,16 @@ import "../.air/deps/h3_repair/analyze.ai" as analysis
 import "../.air/deps/h3_repair/motion.ai" as motion
 import std.files as files
 import std.text as text
+import std.system as system
 
 fn fail(message:str)->i32 effects{io.write}{io.ewrite(message)
   io.ewrite("\n")
   1}
 
 pub fn main(args:view<str>)->i32
-    effects{alloc,fs.meta,fs.read,fs.write,io.write,process,time}{
+    effects{alloc,env,fs.meta,fs.read,fs.write,io.write,process,time}{
   if view.len(args)!=3{return fail("usage: motion-analyze SOURCE_VIDEO OUTPUT_JSON")}
-  var found=match runtime.analyze_motion(view.get(args,1),"/tmp",1.0,2.0){
+  var found=match runtime.analyze_motion(view.get(args,1),str.view(system.temp_directory()),1.0,2.0){
     ok(value)=>value,err(message)=>{return fail(message)}}
   let summary=analysis.describe(found)
   let encoded=motion.encode(struct.borrow(found,field=plan))

@@ -5,19 +5,20 @@ module app.mm_air.tests.repair_recomposite
 import "../repair_runtime.ai" as runtime
 import "../.air/deps/h3_repair/plan.ai" as plan
 import std.files as files
+import std.system as system
 
 fn fail(message:str)->i32 effects{io.write}{io.ewrite(message)
   io.ewrite("\n")
   1}
 
 pub fn main(args:view<str>)->i32
-    effects{alloc,fs.meta,fs.read,fs.write,io.write,process,time}{
+    effects{alloc,env,fs.meta,fs.read,fs.write,io.write,process,time}{
   if view.len(args)!=6{return fail(
     "usage: repair-recomposite SOURCE GENERATED_SPAN SOURCE_MASK TARGET_MASK OUTPUT")}
   var settings=runtime.settings(12,48,5,5,1.0,plan.MemoryMode.Full,56,22)
   match runtime.set_spatial_mask(settings,view.get(args,3),2,8,4){
     ok(_)=>{},err(message)=>{return fail(message)}}
-  var prepared=match runtime.prepare(view.get(args,1),view.get(args,5),"/tmp",
+  var prepared=match runtime.prepare(view.get(args,1),view.get(args,5),str.view(system.temp_directory()),
       settings){ok(value)=>value,err(message)=>{return fail(message)}}
   match runtime.set_target_mask(prepared,view.get(args,4)){
     ok(_)=>{},err(message)=>{runtime.discard(prepared)

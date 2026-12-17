@@ -118,8 +118,11 @@ take, as in the window. One render at a time; it waits for the GPU lock if anoth
 A render keeps running when the MCP session ends; a new session sees it with `movie_status`.
 
 Job files: `movies/.mcp-jobs/job-<ms>/` holds `request.json`, `status.json`, `log` (the worker's
-and the GPU guard's output), the launcher's and the worker's process-group records, and
-`stop-after-shot` when `movie_stop` asked for that.
+and the GPU guard's output), `out`/`err`/`launch` (the launcher's output; the worker's own when it
+runs without the guard), the launcher's (`pid`) and the worker's (`worker/pid`) records, and
+`stop-after-shot` when `movie_stop` asked for that. The server starts a detached copy of itself
+(`--launch-job`) that runs the worker through `std.process`, so no shell command is built and the
+render outlives the MCP session on Linux and Windows.
 
 ## The window and the project file
 
@@ -133,9 +136,9 @@ the takes written by the render. Like the window, saving rewrites the file in it
 
 ## Limits
 
-- Project tools work through stdio on Windows and Linux. The render worker launcher requires Linux
-  for `/bin/sh`, `setsid`, and the GPU guard scripts. Open a saved MCP shot in MM-Air on Windows
-  and use **Queue take** to render it there.
+- Project tools and rendering work through stdio on Windows and Linux. The GPU guard
+  (`--gpu-run`, default `~/h3-air/bin/gpu-run.sh`) is Linux-only; Windows renders without it
+  (no GPU lock wait, no thermal pause) and finds CUDA on `PATH` or `--cuda-lib DIR;DIR`.
 - No post-processing (Restore / Upscale), no generate-history entries, no Endless chains, no
   character editing; shots are added at the end (no reordering).
 - `movie_stop now` loses the shot being rendered (H3 has no mid-shot cancel); `after_shot` keeps it.

@@ -1023,8 +1023,8 @@ fn show_image_sampling(session:ref<desk.Session>,model:u32,moss:ref<parameters.M
 fn lora_library_folder() -> string effects {alloc,env,fs.read,fs.meta} {
   match runtime_config.value("MM_AIR_LORA_DIR") {
     ok(found) => match found { some(value) => value,
-      none => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
-    err(_) => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), },
+      none => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
+    err(_) => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), },
   }
 }
 fn lora_family(model: u32) -> str effects {} {
@@ -2537,8 +2537,8 @@ pub fn main(args: view<str>) -> i32
     err(message) => {return fail(message)},
   }
   let sam3_plugin:string=match env.get("MM_AIR_SAM3_PLUGIN"){
-    some(value)=>string.copy(value),none=>path.join(bindir,"libair_sam3.so")}
-  let sam3_home:string=match env.get("HOME"){
+    some(value)=>string.copy(value),none=>path.join(bindir,if system.platform()=="windows"{"air_sam3.dll"}else{"libair_sam3.so"})}
+  let sam3_home:string=match system.home_directory(){
     some(value)=>string.copy(value),none=>string.new()}
   let sam3_model:string=match env.get("MM_AIR_SAM3_MODEL"){
     some(value)=>string.copy(value),none=>if str.len(str.view(sam3_home))==0 {string.new()}
@@ -8597,8 +8597,8 @@ pub fn main(args: view<str>) -> i32
               // the LoRA library (~/models/loras), or MM_AIR_LORA_DIR when set
               let folder = match runtime_config.value("MM_AIR_LORA_DIR") {
                 ok(found) => match found { some(value) => value,
-                  none => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
-                err(_) => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), },
+                  none => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
+                err(_) => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), },
               }
               let title = if model_index == parameters.krea_model_index() {
                 "Add Krea LoRA"} else if parameters.image_model(model_index) {"Add LoRA"} else {"Add H3 LoRA"}
@@ -9713,7 +9713,7 @@ pub fn main(args: view<str>) -> i32
                 let extension: str = if qwen_image or krea or moss or fibo or wide or ph3 or ideo or sheet or
                   (id=="edit_run" and not edit_source_video) {".png"} else {".mp4"}
                 // a full path even when no output folder is set (MOSS and Fibo require one)
-                let output_base: string = if str.len(str.view(output_directory)) != 0 and str.starts_with(str.view(output_directory),"/") {
+                let output_base: string = if str.len(str.view(output_directory)) != 0 and path.is_absolute(str.view(output_directory)) {
                   string.copy(str.view(output_directory))
                 } else { match files.cwd() { ok(here) => path.join(str.view(here),str.view(output_directory)), err(_) => string.copy(str.view(output_directory)), } }
                 let output_folder: string = path.join(output_base,folder)

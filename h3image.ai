@@ -34,7 +34,7 @@ import "runtime_config.ai" as runtime_config
 pub type H3ImageJob = struct {request:parameters.H3ImageRequest,progress:channel.Ticket}
 
 fn home_folder(sub:str)->string effects{alloc,env}{
-  match env.get("HOME"){some(home)=>path.join(home,sub),none=>string.new(),}
+  match system.home_directory(){some(home)=>path.join(home,sub),none=>string.new(),}
 }
 
 fn folder(key:str,sub:str)->result<string,string> effects{alloc,env,fs.read,fs.meta}{

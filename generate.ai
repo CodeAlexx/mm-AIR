@@ -966,7 +966,7 @@ pub fn configuration() -> result<Configuration,string> effects {alloc,env,fs.rea
     none => string.new(),
   }
   if str.len(str.view(pi_h3_directory)) == 0 {
-    match env.get("HOME") { some(home) => { pi_h3_directory = path.join(str.view(home), "models/pi-h3") }, none => {}, }
+    match system.home_directory() { some(home) => { pi_h3_directory = path.join(str.view(home), "models/pi-h3") }, none => {}, }
   }
   let scratch_root: string = system.temp_directory()
   result.ok(Configuration {pi_h3_directory: pi_h3_directory, checkpoint_root: checkpoint_root,
@@ -1383,7 +1383,7 @@ pub fn enable_reference_video_match(job: ref<Job>) -> unit effects {} {
 pub fn enable_text_key(job: ref<Job>, strength: f64) -> result<unit,string> effects {alloc,env,fs.read,fs.meta} {
   var donor: string = match try runtime_config.value("MM_AIR_H3_TEXT_DONOR") { some(value) => value, none => string.new(), }
   var key: string = match try runtime_config.value("MM_AIR_H3_TEXT_KEY") { some(value) => value, none => string.new(), }
-  match env.get("HOME") {
+  match system.home_directory() {
     some(home) => {
       if str.len(str.view(donor)) == 0 { donor = path.join(str.view(home), "models/Qwen3.5-2B") }
       if str.len(str.view(key)) == 0 {
