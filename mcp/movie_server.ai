@@ -3,7 +3,9 @@
 // mm-air-movie-render worker under the GPU guard. This file is the thin protocol layer over both.
 //
 //   mm-air-movie-mcp [--allow-render] [--output-root DIR] [--gpu-run FILE] [--render-bin FILE] [--cuda-lib DIRS]
-//                    [--scratch DIR]   (Linux and Windows; the GPU guard is Linux's, an empty --gpu-run skips it)
+//                    [--scratch DIR]   (Linux: the GPU guard is --gpu-run; an empty --gpu-run skips it)
+//                    [--guard-shell PWSH --guard-script PS1 --guard-config JSON --guard-ffmpeg FFMPEG.EXE]
+//                    (Windows: renders only under AIR's tools/gpu/run-file-configured-windows-guard.ps1)
 module app.mm_air.mcp.movie_server
 
 import std.inference.h3.regional_transform as regional
@@ -25,6 +27,10 @@ import "movie_store.ai" as store
 type State = struct {
   output_root: string, library: string, jobs: string, takes: string,
   gpu_run: string, render_bin: string, cuda_lib: string, scratch: string, program: string,
+  // Windows: the AIR file-configured GPU guard (tools/gpu/run-file-configured-windows-guard.ps1), the same three
+  // settings TrainerAir uses (guard.native_shell / native_script / native_config), and the one FFmpeg the guard
+  // lets the render start (AIR_GUARD_CPU_MEDIA_CHILD).
+  guard_shell: string, guard_script: string, guard_config: string, guard_ffmpeg: string,
   allow_render: bool, fixture: bool, initialized: bool, startup: array<string>
 }
 
@@ -544,7 +550,11 @@ fn launch(s: ref<State>, dir: str) -> result<unit, string> effects {alloc, fs.me
   match files.mkdirs(str.view(s.scratch)) { ok(_) => {}, err(_) => {}, }
   var argv: array<string> = [string.copy(str.view(s.program)), text.copy("--launch-job"), text.copy(dir),
     string.copy(str.view(s.render_bin)), string.copy(str.view(s.scratch)), string.copy(str.view(s.cuda_lib)),
-    if s.fixture { string.new() } else { string.copy(str.view(s.gpu_run)) }]
+    if s.fixture { string.new() } else { string.copy(str.view(s.gpu_run)) },
+    if s.fixture { string.new() } else { string.copy(str.view(s.guard_shell)) },
+    if s.fixture { string.new() } else { string.copy(str.view(s.guard_script)) },
+    if s.fixture { string.new() } else { string.copy(str.view(s.guard_config)) },
+    if s.fixture { string.new() } else { string.copy(str.view(s.guard_ffmpeg)) }]
   match proc.spawn_detached(argv) {
     ok(_) => {}, err(problem) => { return result.err(text.concat("The render could not be started: ", fs.error.message(problem))) },
   }
@@ -554,7 +564,8 @@ fn launch(s: ref<State>, dir: str) -> result<unit, string> effects {alloc, fs.me
   }
 }
 
-// `mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN`, started detached by launch().
+// `mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN SHELL SCRIPT CONFIG FFMPEG`, started
+// detached by launch(). SHELL SCRIPT CONFIG FFMPEG are the Windows guard (empty on Linux and in the fixture).
 // Linux: std.process starts the job in a session of its own and records `-PGID` in DIR/pid, so movie_stop
 // reaches the GPU lock waiter and the guard; the guard starts the worker in a further session, and the worker
 // records that group in DIR/worker/pid (--record). An empty GPU_RUN (the test fixture, or a host without the
@@ -562,7 +573,7 @@ fn launch(s: ref<State>, dir: str) -> result<unit, string> effects {alloc, fs.me
 // mark it and movie_stop's request (DIR/stop) ends it. CUDA_LIB is LD_LIBRARY_PATH on Linux and is put in
 // front of PATH on Windows.
 fn launch_job(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
-  if view.len(args) != 7 { io.ewrite("usage: mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN\n")
+  if view.len(args) != 11 { io.ewrite("usage: mm-air-movie-mcp --launch-job DIR RENDER_BIN SCRATCH CUDA_LIB GPU_RUN SHELL SCRIPT CONFIG FFMPEG\n")
     return 2 }
   let dir: str = view.get(args, 2)
   let render_bin: str = view.get(args, 3)
@@ -570,6 +581,10 @@ fn launch_job(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.
   let cuda_lib: str = view.get(args, 5)
   let gpu_run: str = view.get(args, 6)
   let windows: bool = system.platform() == "windows"
+  if windows and str.len(view.get(args, 9)) != 0 {
+    return guarded_windows_job(dir, render_bin, scratch, cuda_lib, view.get(args, 7), view.get(args, 8),
+      view.get(args, 9), view.get(args, 10))
+  }
   var argv: array<string> = []
   if str.len(gpu_run) != 0 {
     array.push(argv, text.copy(gpu_run))
@@ -595,6 +610,51 @@ fn launch_job(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.
   var exit: proc.Exit = proc.start(job)
   if not exit.launched { return 1 }
   if exit.signal != 0 { 128 + exit.signal } else { exit.code }
+}
+
+// Windows under the AIR guard: write the launch manifest (air.trainer.launch.v1: absolute argv, cwd, NAME=value;...
+// environment) and run `SHELL -NoProfile -File SCRIPT -Config CONFIG -LaunchFile DIR/worker/launch.json
+// -WorkloadLog DIR/log`, as TrainerAir does. The guard's job admits the worker plus one child at a time; FFMPEG is that
+// child (AIR_GUARD_CPU_MEDIA_CHILD), the worker resolves it through AIR_FFMPEG and finds ffmpeg/ffprobe by name
+// in its folder, which goes first on PATH. Stopping the shell ends controller, backend and worker (kill-on-close jobs).
+fn guarded_windows_job(dir: str, render_bin: str, scratch: str, cuda_lib: str, shell: str, script: str, config: str,
+    ffmpeg: str) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  var program: string = text.copy(render_bin)
+  let lowered: string = text.lower_ascii(render_bin)
+  if not text.ends_with(str.view(lowered), ".exe") { string.append(program, ".exe") }
+  var argv: array<string> = [program, text.copy("--job"), text.copy(dir)]
+  var environment: string = text.concat("TMPDIR=", scratch)
+  string.append(environment, ";AIR_FFMPEG=")
+  string.append(environment, ffmpeg)
+  string.append(environment, ";AIR_GUARD_CPU_MEDIA_CHILD=")
+  string.append(environment, ffmpeg)
+  var w: codec.Writer = codec.writer()
+  codec.begin_object(w)
+  codec.field_text(w, "schema", "air.trainer.launch.v1")
+  codec.field_text_array(w, "argv", argv)
+  codec.field_text(w, "cwd", dir)
+  codec.field_text(w, "environment", str.view(environment))
+  codec.end_object(w)
+  let launch_file: string = path.join(str.view(store.worker_root(dir)), "launch.json")
+  match files.write_text(str.view(launch_file), str.view(finish(w))) {
+    ok(_) => {}, err(problem) => { io.ewrite(text.concat("guard launch file: ", fs.error.message(problem)))
+      io.ewrite("\n")
+      return 1 },
+  }
+  var guard: array<string> = [text.copy(shell), text.copy("-NoProfile"), text.copy("-File"), text.copy(script),
+    text.copy("-Config"), text.copy(config), text.copy("-LaunchFile"), launch_file,
+    text.copy("-WorkloadLog"), store.log_file(dir)]
+  var dirs: array<string> = [path.dirname(ffmpeg)]
+  if str.len(cuda_lib) != 0 {
+    var cuda: array<string> = text.split(cuda_lib, system.path_list_separator())
+    var k: u64 = 0
+    loop { if k >= array.len(cuda) { break }
+      array.push(dirs, string.copy(str.view(array.borrow(cuda, k))))
+      k += 1 }
+  }
+  var exit: proc.Exit = proc.start(proc.with_path_prefix(proc.plan(guard, dir), dirs))
+  if not exit.launched { return 1 }
+  exit.code
 }
 
 fn render(s: ref<State>, d: ref<json.Document>) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
@@ -1193,14 +1253,15 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
   if view.len(args) > 1 and view.get(args, 1) == "--launch-job" { return launch_job(args) }
   let home: string = match system.home_directory() { some(v) => v, none => string.new(), }
   let program: string = match system.executable_path() { ok(v) => v, err(_) => string.new(), }
-  // Linux defaults are this machine's GPU guard and CUDA folders; Windows has no guard and finds CUDA on PATH
-  // (set --gpu-run / --cuda-lib to use others).
+  // Linux defaults are this machine's GPU guard and CUDA folders (set --gpu-run / --cuda-lib to use others).
+  // Windows renders under the AIR file-configured guard named by --guard-shell/-script/-config/-ffmpeg.
   let linux: bool = system.platform() == "linux"
   var s: State = State {output_root: string.new(), library: string.new(), jobs: string.new(), takes: string.new(),
     gpu_run: if linux { path.join(str.view(home), "h3-air/bin/gpu-run.sh") } else { string.new() },
     render_bin: path.join(str.view(path.dirname(str.view(program))), str.view(system.executable_name("mm-air-movie-render"))),
     cuda_lib: if linux { text.concat(str.view(path.join(str.view(home), "cuda/13.2/lib")), text.concat(":", str.view(path.join(str.view(home), "cuda/cudnn-9.27/lib")))) } else { string.new() },
     scratch: path.join(str.view(home), "mm-air-scratch"), program: string.copy(str.view(program)),
+    guard_shell: string.new(), guard_script: string.new(), guard_config: string.new(), guard_ffmpeg: string.new(),
     allow_render: false, fixture: false, initialized: false, startup: []}
   var requested_root: string = string.new()
   var i: u64 = 1
@@ -1213,7 +1274,7 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
     if flag == "--test-fixture" { struct.set(s, true, field=fixture)
       i += 1
       continue }
-    if flag == "--help" { io.ewrite("mm-air-movie-mcp [--allow-render] [--output-root DIR] [--gpu-run FILE] [--render-bin FILE] [--cuda-lib DIRS] [--scratch DIR]\n")
+    if flag == "--help" { io.ewrite("mm-air-movie-mcp [--allow-render] [--output-root DIR] [--gpu-run FILE] [--render-bin FILE] [--cuda-lib DIRS] [--scratch DIR] [--guard-shell PWSH --guard-script PS1 --guard-config JSON --guard-ffmpeg FFMPEG.EXE]\n")
       return 0 }
     if i + 1 >= view.len(args) { io.ewrite("Missing server option value\n")
       return 2 }
@@ -1223,6 +1284,10 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
     else if flag == "--render-bin" { struct.set(s, text.copy(value), field=render_bin) }
     else if flag == "--cuda-lib" { struct.set(s, text.copy(value), field=cuda_lib) }
     else if flag == "--scratch" { struct.set(s, text.copy(value), field=scratch) }
+    else if flag == "--guard-shell" { struct.set(s, text.copy(value), field=guard_shell) }
+    else if flag == "--guard-script" { struct.set(s, text.copy(value), field=guard_script) }
+    else if flag == "--guard-config" { struct.set(s, text.copy(value), field=guard_config) }
+    else if flag == "--guard-ffmpeg" { struct.set(s, text.copy(value), field=guard_ffmpeg) }
     else { io.ewrite("Unknown server option\n")
       return 2 }
     i += 2
@@ -1241,6 +1306,18 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
     if not worker_found { array.push(struct.borrow(s, field=startup), text.concat("render worker not found: ", str.view(s.render_bin))) }
     let guard_found: bool = match files.is_file(str.view(s.gpu_run)) { ok(v) => v, err(_) => false, }
     if not guard_found and not s.fixture and str.len(str.view(s.gpu_run)) != 0 { array.push(struct.borrow(s, field=startup), text.concat("GPU guard not found: ", str.view(s.gpu_run))) }
+    // Windows renders only under the AIR GPU guard: all four settings must name existing files.
+    if system.platform() == "windows" and not s.fixture {
+      var names: array<string> = ["--guard-shell", "--guard-script", "--guard-config", "--guard-ffmpeg"]
+      var values: array<string> = [string.copy(str.view(s.guard_shell)), string.copy(str.view(s.guard_script)),
+        string.copy(str.view(s.guard_config)), string.copy(str.view(s.guard_ffmpeg))]
+      var k: u64 = 0
+      loop { if k >= array.len(names) { break }
+        let value: str = str.view(array.borrow(values, k))
+        let found: bool = str.len(value) != 0 and path.is_absolute(value) and match files.is_file(value) { ok(v) => v, err(_) => false, }
+        if not found { array.push(struct.borrow(s, field=startup), text.concat("Windows GPU guard setting missing or not an existing absolute file: ", str.view(array.borrow(names, k)))) }
+        k += 1 }
+    }
   }
   var reader: console.Reader = console.stdin_lines(4194304)
   loop {
