@@ -260,6 +260,19 @@ def main():
         c.close()
         checks += 1
 
+        # every real render runs under the GPU guard: a server whose guard is missing refuses, never runs bare
+        guard = ['--gpu-run', str(root / 'no-such-guard.sh')] if os.name != 'nt' else []
+        c = Client(server, root, ['--allow-render', '--render-bin', str(worker)] + guard)
+        c.initialize()
+        refused = c.call('movie_render', dict(project='ball', **POLICY), error=True)['message']
+        assert 'not available' in refused and 'guard' in refused.lower(), refused
+        c.close()
+        c = Client(server, root, ['--allow-render', '--render-bin', str(worker), '--gpu-run', ''])
+        c.initialize()
+        assert 'not available' in c.call('movie_render', dict(project='ball', **POLICY), error=True)['message']
+        c.close()
+        checks += 1
+
         # socket stdin
         c = Client(server, root, [], socket_input=True)
         c.initialize()
