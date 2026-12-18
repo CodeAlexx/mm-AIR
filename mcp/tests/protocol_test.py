@@ -233,7 +233,8 @@ def main():
 
         # stop now: a worker that never finishes, ended through its process group
         slow = root / 'slow-worker.sh'
-        slow.write_text('#!/bin/sh\nsleep 300\n')
+        # Called as `--job DIR --record WORKER_ROOT`; it records its group as mm-air-movie-render does.
+        slow.write_text('#!/bin/sh\necho "-$$" > "$4/pid"\nexec sleep 300\n')
         slow.chmod(0o755)
         c = Client(server, root, ['--test-fixture', '--allow-render', '--render-bin', str(slow)])
         c.initialize()
@@ -256,6 +257,19 @@ def main():
         c = Client(server, root, ['--test-fixture'])
         assert 'off' in c.initialize()['instructions']
         assert '--allow-render' in c.call('movie_render', dict(project='ball', **POLICY), error=True)['message']
+        c.close()
+        checks += 1
+
+        # every real render runs under the GPU guard: a server whose guard is missing refuses, never runs bare
+        guard = ['--gpu-run', str(root / 'no-such-guard.sh')] if os.name != 'nt' else []
+        c = Client(server, root, ['--allow-render', '--render-bin', str(worker)] + guard)
+        c.initialize()
+        refused = c.call('movie_render', dict(project='ball', **POLICY), error=True)['message']
+        assert 'not available' in refused and 'guard' in refused.lower(), refused
+        c.close()
+        c = Client(server, root, ['--allow-render', '--render-bin', str(worker), '--gpu-run', ''])
+        c.initialize()
+        assert 'not available' in c.call('movie_render', dict(project='ball', **POLICY), error=True)['message']
         c.close()
         checks += 1
 

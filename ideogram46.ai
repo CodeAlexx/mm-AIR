@@ -39,7 +39,7 @@ pub fn model_root()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
     some(value)=>{if text.trim(str.view(value))!=""{return result.ok(value)}},
     none=>{},
   }
-  result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/Ideogram-4.6-dev-fp8"),none=>string.new(),})
+  result.ok(match system.home_directory(){some(home)=>path.join(home,"models/Ideogram-4.6-dev-fp8"),none=>string.new(),})
 }
 
 pub fn magic_model()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
@@ -47,7 +47,7 @@ pub fn magic_model()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
     some(value)=>{if text.trim(str.view(value))!=""{return result.ok(value)}},
     none=>{},
   }
-  result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/Qwen3-VL-8B-Instruct"),none=>string.new(),})
+  result.ok(match system.home_directory(){some(home)=>path.join(home,"models/Qwen3-VL-8B-Instruct"),none=>string.new(),})
 }
 
 // Empty when the magic prompt is off or its files are on this computer; else one short sentence.

@@ -13,6 +13,7 @@ import std.files as files
 import std.math as math
 import std.path as path
 import std.process as proc
+import std.system as system
 import std.tasks as tasks
 import std.text as text
 import std.inference.h3.policy as h3_policy
@@ -309,11 +310,31 @@ fn initial_status(job: str, r: ref<store.RenderRequest>) -> store.RenderStatus e
     started_ms: time.now_ms(), updated_ms: time.now_ms(), shots: shots}
 }
 
+/// `--record DIR` writes DIR/pid in std.process's target format so movie_stop reaches this worker. The
+/// MCP launcher passes it on Linux only, where this worker is always its session's leader (the GPU guard
+/// and std.process both start it under setsid), so the record is its process group: `-PID`.
+fn record_worker(root: str) -> result<unit, string> effects {alloc, env, fs.meta, fs.write} {
+  match files.mkdirs(root) { ok(_) => {}, err(problem) => { return result.err(string.copy(problem.message)) }, }
+  let id: string = string.from_int(system.process_id())
+  let target: string = if system.platform() == "windows" { id } else { text.concat("-", str.view(id)) }
+  match files.write_text(str.view(path.join(root, "pid")), str.view(text.concat(str.view(target), "\n"))) {
+    ok(_) => result.ok(()), err(problem) => result.err(string.copy(problem.message)),
+  }
+}
+
 pub fn main(args: view<str>) -> i32
     effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, thread, time} {
-  if view.len(args) != 3 or view.get(args, 1) != "--job" {
-    io.ewrite("usage: mm-air-movie-render --job DIR\n")
+  let recorded: bool = view.len(args) == 5 and view.get(args, 3) == "--record"
+  if (view.len(args) != 3 and not recorded) or view.get(args, 1) != "--job" {
+    io.ewrite("usage: mm-air-movie-render --job DIR [--record DIR]\n")
     return 2
+  }
+  if recorded {
+    match record_worker(view.get(args, 4)) {
+      ok(_) => {}, err(e) => { io.ewrite(str.view(text.concat("movie-render: --record: ", str.view(e))))
+        io.ewrite("\n")
+        return 2 },
+    }
   }
   let job: string = path.normalize(view.get(args, 2))
   var r: store.RenderRequest = match store.read_request(str.view(job)) {

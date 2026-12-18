@@ -75,7 +75,7 @@ fn check(arguments:array<string> own,message:str)->result<unit,string>
 }
 
 pub fn inspect(source:str,scratch_root:str)->result<SourceInfo,string>
-    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   if input.classify_path(source)!=input.Kind.Video{
     return result.err("Video Outpaint requires a source video")}
   let root=path.join(scratch_root,text.concat("mm-air-outpaint-probe-",
@@ -144,7 +144,7 @@ fn padded(source:str,output:str,value:ref<outpaint.Geometry>,frames:u64,
 
 pub fn prepare(source:str,final_output:str,scratch_root:str,frames:u64,
                settings:ref<Settings>)->result<Prepared,string>
-    effects{alloc,fs.meta,fs.read,fs.write,gpu,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time}{
   var source_info=try inspect(source,scratch_root)
   var geometry=try outpaint.geometry(source_info.width,source_info.height,
     settings.target_width,settings.target_height,settings.direction,settings.anchor)
@@ -218,7 +218,7 @@ pub fn discard(value:ref<Prepared>)->unit effects{fs.write}{
 pub fn preview(source:str,output:str,scratch_root:str,target_width:u64,
                target_height:u64,direction:u32,anchor:u32,position:f64)
     ->result<outpaint.Geometry,string>
-    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   var info=try inspect(source,scratch_root)
   var geometry=try outpaint.geometry(info.width,info.height,target_width,
     target_height,direction,anchor)

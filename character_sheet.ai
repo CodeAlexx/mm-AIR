@@ -133,7 +133,7 @@ pub fn stitch(frames: ref<array<draw.Surface>>, mode: u32)
 }
 
 pub fn from_video(video: str, scratch_root: str, output: str, mode: u32)
-    -> result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,process,time} {
+    -> result<unit,string> effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   if not valid(mode) { return result.err(string.copy("Select a four- or six-panel character sheet")) }
   var frames: array<draw.Surface> = []
   var indices = frame_indices(mode)

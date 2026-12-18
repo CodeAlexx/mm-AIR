@@ -37,7 +37,7 @@ fn write_values(directory:str,name:str,values:view<f32>) -> unit
 
 fn capture(context:ref<GpuContext>,stream:ref<GpuStream>,job:ref<generation.Job>,
     directory:str,mode:str) -> result<unit,gpu.error>
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var roots=deployment.Roots{
     checkpoint_root:string.copy(struct.borrow(job,field=reference_checkpoint_root)),
     donor_root:string.copy(struct.borrow(job,field=donor_root)),
@@ -113,7 +113,7 @@ fn capture(context:ref<GpuContext>,stream:ref<GpuStream>,job:ref<generation.Job>
 
 type Work = struct {job:generation.Job,directory:string,mode:string}
 fn worker(request:Work own) -> i32
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,io.write,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var owned=request
   var context=match agpu.open(0){ok(value)=>value,err(_)=>{return 1},}
   var stream=match agpu.compute_stream(context){ok(value)=>value,err(_)=>{return 1},}

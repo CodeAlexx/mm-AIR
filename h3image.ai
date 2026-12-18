@@ -34,7 +34,7 @@ import "runtime_config.ai" as runtime_config
 pub type H3ImageJob = struct {request:parameters.H3ImageRequest,progress:channel.Ticket}
 
 fn home_folder(sub:str)->string effects{alloc,env}{
-  match env.get("HOME"){some(home)=>path.join(home,sub),none=>string.new(),}
+  match system.home_directory(){some(home)=>path.join(home,sub),none=>string.new(),}
 }
 
 fn folder(key:str,sub:str)->result<string,string> effects{alloc,env,fs.read,fs.meta}{
@@ -160,7 +160,7 @@ fn run_expander(request:ref<parameters.H3ImageRequest>,context:ref<GpuContext>,s
 
 // The local Qwen3-VL 8B (the Prompt Lab's model) reads the pictures and rewrites the instruction.
 fn expand_with_qwen(request:ref<parameters.H3ImageRequest>,pe_root:str,scratch:str,aspect:str)
-    ->result<pe.Expansion,string> effects{alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time}{
+    ->result<pe.Expansion,string> effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time}{
   var availability=prompt_lab.discover(prompt_types.ModelChoice.Qwen3VL8B)
   if not availability.available{
     return result.err("The local Qwen3-VL 8B is not installed on this computer")

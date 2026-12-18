@@ -151,7 +151,7 @@ fn publish_png(surface: ref<draw.Surface>, destination: str)
 
 fn video_thumbnail(source: str, root: str, name: str)
     -> result<string,string>
-    effects {alloc,fs.meta,fs.read,fs.write,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   let destination: string = path.join(
     str.view(path.join(root, "thumbnails")), text.concat(name, ".png"))
   if match files.exists(str.view(destination)) {
@@ -211,7 +211,7 @@ fn audio_thumbnail(source: str, root: str, name: str)
 
 fn prepare(source: str, parameters: str, output_only: bool)
     -> result<Item,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   let resolved: string = try absolute(source)
   var inspected: input.Info = match input.inspect(str.view(resolved), 68719476736) {
     ok(value) => value,
@@ -238,12 +238,12 @@ fn prepare(source: str, parameters: str, output_only: bool)
 }
 
 pub fn prep_reference(source: str, parameters: str) -> result<Item,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   prepare(source, parameters, false)
 }
 
 pub fn prep_output(source: str, parameters: str) -> result<Item,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   prepare(source, parameters, true)
 }
 

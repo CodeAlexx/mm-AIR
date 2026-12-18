@@ -16,7 +16,7 @@ import std.text as text
 pub fn rate() -> u64 effects {} { 32000 }
 
 // Decode any audio or video file FFmpeg can read. `scratch` names a writable temporary WAV.
-pub fn load(source: str, scratch: str) -> result<audio.AudioBuffer, string> effects {alloc,fs.read,process} {
+pub fn load(source: str, scratch: str) -> result<audio.AudioBuffer, string> effects {alloc, env, fs.meta, fs.read, io.write, process} {
   match ffmpeg.read_audio(source, scratch, 32000, 2) {
     ok(value) => result.ok(value),
     err(problem) => { var held: ffmpeg.Error = problem

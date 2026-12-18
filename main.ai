@@ -399,7 +399,7 @@ fn history_arrow(up: bool) -> string effects {alloc,env,fs.write} {
 }
 
 // "1696×2528" for a picture or video, empty when its size cannot be read.
-fn picture_size(filename:str)->string effects{alloc,env,fs.meta,fs.read,fs.write,process,time}{
+fn picture_size(filename:str)->string effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   let work=path.join(system.temp_directory(),text.concat("mm-air-size-probe-",string.from_int(time.monotonic_ns())))
   let answer=match media_io.probe("/nonexistent/air-image-provider",filename,str.view(work)){
     ok(info)=>{
@@ -414,7 +414,7 @@ fn picture_size(filename:str)->string effects{alloc,env,fs.meta,fs.read,fs.write
 }
 
 fn show_path_gallery(session:ref<desk.Session>,safe:ref<safe_mode.State>,id:str,paths:ref<array<string>>,origin:str)
-    ->unit effects{alloc,env,fs.meta,fs.read,fs.write,net,process,time}{
+    ->unit effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time}{
   var command=desk.command("items",id)
   codec.field_u64(command,"thumbnail_width",112)
   codec.field_u64(command,"thumbnail_height",112)
@@ -575,7 +575,7 @@ fn prompt_say(session:ref<desk.Session>,message:str)->unit effects{alloc,net,tim
 }
 
 fn update_qwen_edit_sources(session:ref<desk.Session>,safe:ref<safe_mode.State>,paths:ref<array<string>>,
-    maximum:u64)->unit effects {alloc, env, fs.meta, fs.read, fs.write, net, process, time}{
+    maximum:u64)->unit effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time}{
   show_path_gallery(session,safe,"qwen_edit_references",paths,"")
   let count:u64=array.len(paths)
   let count_i64:i64=cast.sat(count)
@@ -600,7 +600,7 @@ fn swap_sources(target:str,face:str)->array<string> effects{alloc}{
   if face!=""{array.push(paths,string.copy(face))}
   paths
 }
-fn show_swap_slots(session:ref<desk.Session>,safe:ref<safe_mode.State>,swap:bool,target:str,face:str)->unit effects {alloc, env, fs.meta, fs.read, fs.write, net, process, time}{
+fn show_swap_slots(session:ref<desk.Session>,safe:ref<safe_mode.State>,swap:bool,target:str,face:str)->unit effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time}{
   let _=desk.set_bool(session,"qwen_edit_choose_source","visible",not swap)
   let _=desk.set_bool(session,"qwen_edit_add_target","visible",swap)
   let _=desk.set_bool(session,"qwen_edit_add_face","visible",swap)
@@ -1023,8 +1023,8 @@ fn show_image_sampling(session:ref<desk.Session>,model:u32,moss:ref<parameters.M
 fn lora_library_folder() -> string effects {alloc,env,fs.read,fs.meta} {
   match runtime_config.value("MM_AIR_LORA_DIR") {
     ok(found) => match found { some(value) => value,
-      none => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
-    err(_) => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), },
+      none => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
+    err(_) => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), },
   }
 }
 fn lora_family(model: u32) -> str effects {} {
@@ -1364,7 +1364,7 @@ fn clear_swap_source_ui(session:ref<desk.Session>,safe:ref<safe_mode.State>) -> 
 
 fn show_swap_source(session:ref<desk.Session>,safe:ref<safe_mode.State>,item: ref<library.Item>,
                     filename: str) -> unit
-    effects {alloc,env,fs.meta,fs.read,fs.write,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
   let _ = safe_mode.picture_of(session,safe,"gen_swap_source_preview",
     struct.borrow(item,field=thumbnail),filename)
   let _ = desk.set_bool(session,"gen_swap_source_preview","visible",true)
@@ -2537,8 +2537,8 @@ pub fn main(args: view<str>) -> i32
     err(message) => {return fail(message)},
   }
   let sam3_plugin:string=match env.get("MM_AIR_SAM3_PLUGIN"){
-    some(value)=>string.copy(value),none=>path.join(bindir,"libair_sam3.so")}
-  let sam3_home:string=match env.get("HOME"){
+    some(value)=>string.copy(value),none=>path.join(bindir,if system.platform()=="windows"{"air_sam3.dll"}else{"libair_sam3.so"})}
+  let sam3_home:string=match system.home_directory(){
     some(value)=>string.copy(value),none=>string.new()}
   let sam3_model:string=match env.get("MM_AIR_SAM3_MODEL"){
     some(value)=>string.copy(value),none=>if str.len(str.view(sam3_home))==0 {string.new()}
@@ -8597,8 +8597,8 @@ pub fn main(args: view<str>) -> i32
               // the LoRA library (~/models/loras), or MM_AIR_LORA_DIR when set
               let folder = match runtime_config.value("MM_AIR_LORA_DIR") {
                 ok(found) => match found { some(value) => value,
-                  none => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
-                err(_) => match env.get("HOME") { some(home) => path.join(home,"models/loras"), none => string.new(), },
+                  none => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), }, },
+                err(_) => match system.home_directory() { some(home) => path.join(home,"models/loras"), none => string.new(), },
               }
               let title = if model_index == parameters.krea_model_index() {
                 "Add Krea LoRA"} else if parameters.image_model(model_index) {"Add LoRA"} else {"Add H3 LoRA"}
@@ -9713,7 +9713,7 @@ pub fn main(args: view<str>) -> i32
                 let extension: str = if qwen_image or krea or moss or fibo or wide or ph3 or ideo or sheet or
                   (id=="edit_run" and not edit_source_video) {".png"} else {".mp4"}
                 // a full path even when no output folder is set (MOSS and Fibo require one)
-                let output_base: string = if str.len(str.view(output_directory)) != 0 and str.starts_with(str.view(output_directory),"/") {
+                let output_base: string = if str.len(str.view(output_directory)) != 0 and path.is_absolute(str.view(output_directory)) {
                   string.copy(str.view(output_directory))
                 } else { match files.cwd() { ok(here) => path.join(str.view(here),str.view(output_directory)), err(_) => string.copy(str.view(output_directory)), } }
                 let output_folder: string = path.join(output_base,folder)

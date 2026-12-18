@@ -5,6 +5,7 @@ import "../AIR/toolkits/desktop/ui.ai" as desk
 import std.application_theme as themes
 import std.codec as codec
 import std.path as path
+import std.system as system
 import std.text as text
 
 pub type State=struct{paths:array<string>,theme:u64,accent:string,
@@ -52,7 +53,7 @@ fn configured(key:str,fallback:str)->result<string,string>
 }
 // Folder defaults for rows that ship with a known install location.
 fn default_for(index:u64)->string effects{alloc,env}{
-  match env.get("HOME"){
+  match system.home_directory(){
     some(home)=>{if index==40{return path.join(home,"models/RelayVSR_X2")}
       if index==41{return path.join(home,"models/RelayVSR_X4")}
       if index==43{return path.join(home,"models/pi-h3")}

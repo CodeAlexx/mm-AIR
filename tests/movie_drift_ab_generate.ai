@@ -20,7 +20,7 @@ fn fail(message:str)->i32 effects{io.write}{
 
 fn continuation(configuration:ref<generation.Configuration>,context_path:str,
                 output:str,drift:bool)->generation.Outcome
-    effects{alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time}{
   let geometry=match media.geometry(120,256,256){ok(value)=>value,
     err(problem)=>{var held=problem
       return generation.Outcome{succeeded:false,output:string.copy(output),

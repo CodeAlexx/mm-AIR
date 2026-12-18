@@ -169,7 +169,7 @@
       {"name": "video-encode-bench", "entry": "tests/video_encode_bench.ai"}
     ],
     "test": [
-      {"name": "mm-air-flux1-contract", "entry": "tests/flux1_contract.ai"},
+      {"name": "mm-air-flux1-contract", "entry": "tests/flux1_contract.ai", "requires": {"gpu": true}, "missing": "skip"},
       {"name": "movie-project", "entry": "tests/movie_project.ai"},
       {"name": "movie-join-audio", "entry": "tests/movie_join_audio.ai"},
       {"name": "h3-chain-link", "entry": "tests/h3_chain_link.ai"},
@@ -223,7 +223,11 @@
       },
       {
         "name": "prompt-lab",
-        "entry": "tests/prompt_lab.ai"
+        "entry": "tests/prompt_lab.ai",
+        "requires": {
+          "gpu": true
+        },
+        "missing": "skip"
       },
       {
         "name": "character-sheet",
@@ -310,7 +314,8 @@
   ],
   "requires": {
     "os": [
-      "linux"
+      "linux",
+      "windows"
     ],
     "arch": [
       "x86_64"

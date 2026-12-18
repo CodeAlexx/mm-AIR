@@ -110,7 +110,7 @@ fn metadata(report:ref<seed_media.Report>,sources:ref<seed_session.Sources>,
 
 pub fn run(source:str,output:str,work_root:str,value:Settings)
     ->result<Completed,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time,gpu} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   var model_sources=try sources(value.variant)
   var info=try seed_media.inspect(source,work_root)
   var restored=try seed_media.upscale_video(source,output,work_root,model_sources,

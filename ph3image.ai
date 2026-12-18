@@ -29,7 +29,7 @@ pub fn model_root()->result<string,string> effects{alloc,env,fs.read,fs.meta}{
     some(value)=>{if text.trim(str.view(value))!=""{return result.ok(value)}},
     none=>{},
   }
-  result.ok(match env.get("HOME"){some(home)=>path.join(home,"models/P-H3-Image"),none=>string.new(),})
+  result.ok(match system.home_directory(){some(home)=>path.join(home,"models/P-H3-Image"),none=>string.new(),})
 }
 // The prepared files follow the model folder unless the runtime configuration names them.
 pub fn air_root()->result<string,string> effects{alloc,env,fs.read,fs.meta}{

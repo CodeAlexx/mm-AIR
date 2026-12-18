@@ -98,7 +98,7 @@ fn probe_duration_ms(source:str,root:str)->result<u64,string>
 }
 
 pub fn inspect(source:str,scratch_root:str)->result<SourceInfo,string>
-    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   if input.classify_path(source)!=input.Kind.Video{
     return result.err("H3 Repair requires a source video")}
   let root=path.join(scratch_root,text.concat("mm-air-repair-probe-",
@@ -179,7 +179,7 @@ fn decode_target_mask(source:str,output:str,width:u64,height:u64,frames:u64,
 
 pub fn analyze_motion(source:str,scratch_root:str,sensitivity:f32,hold:f32)
     ->result<motion_analysis.Analysis,string>
-    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   var info=try inspect(source,scratch_root)
   let root=path.join(scratch_root,text.concat("mm-air-motion-analysis-",
     str.view(string.from_int(time.monotonic_ns()))))
@@ -288,7 +288,7 @@ fn encode_held_reference(raw:str,output:str,info:SourceInfo,frames:u64)
 
 pub fn prepare(source:str,final_output:str,scratch_root:str,
                settings:ref<Settings>)->result<Prepared,string>
-    effects{alloc,fs.meta,fs.read,fs.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time}{
   if settings.dilation<1.0 or settings.dilation>8.0 or
      not math.is_finite(settings.dilation){
     return result.err("Motion Repair dilation must be in [1,8]")}

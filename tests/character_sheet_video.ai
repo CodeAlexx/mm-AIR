@@ -2,9 +2,10 @@ module app.mm_air.tests.character_sheet_video
 
 import "../character_sheet.ai" as sheet
 import std.text as text
+import std.system as system
 
 pub fn main(args: view<str>) -> i32
-    effects {alloc,fs.meta,fs.read,fs.write,io.write,process,time} {
+    effects {alloc,env,fs.meta,fs.read,fs.write,io.write,process,time} {
   if view.len(args) != 4 {
     io.ewrite("usage: character-sheet-video VIDEO OUTPUT 4|6\n")
     return 2
@@ -13,7 +14,7 @@ pub fn main(args: view<str>) -> i32
     else if view.get(args,3) == "6" { sheet.six_panel() }
     else { io.ewrite("panel count must be 4 or 6\n")
       return 2 }
-  match sheet.from_video(view.get(args,1),"/tmp",view.get(args,2),mode) {
+  match sheet.from_video(view.get(args,1),str.view(system.temp_directory()),view.get(args,2),mode) {
     ok(_) => { io.write(text.concat("character-sheet=",text.concat(
       view.get(args,2),"\n")))
       0 },
