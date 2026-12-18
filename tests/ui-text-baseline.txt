@@ -3,7 +3,6 @@
 developer-word	4B local · resident BF16 · one request at a time
 developer-word	CK-INT8 target
 developer-word	Cancelling Qwen; H3 remains blocked until teardown completes
-developer-word	Choose a LoRA .safetensors file
 developer-word	Conditioner projection
 developer-word	Delta Color is bypassed for latent chains because no seam VAE round-trip occurs. Rolling repair is available in Edit → Repair Frames.
 developer-word	Generate H3 take · Dense INT8
