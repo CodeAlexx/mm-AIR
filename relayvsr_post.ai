@@ -121,13 +121,13 @@ pub fn progress_text(contents:str)->string effects {alloc} {
 
 pub fn run(source:str,output:str,work_root:str,value:Settings)
     ->result<Completed,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time,gpu} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   run_with(source,output,work_root,value,"","")
 }
 
 pub fn run_with(source:str,output:str,work_root:str,value:Settings,
     progress:str,cancel:str)->result<Completed,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,process,time,gpu} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   var recorded=try sources(value.variant)
   var model_sources=try sources(value.variant)
   let options=relay_media.Options {progress_path:string.copy(progress),

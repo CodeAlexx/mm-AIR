@@ -291,7 +291,7 @@ pub fn prepare_request(request: ref<prompt.Request>) -> result<unit,string> effe
 }
 
 pub fn run(job: Job own) -> Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   var owned = job
   let manifest_directory = string.copy(struct.borrow(owned,field=manifest_directory))
   let request = struct.borrow(owned,field=request)
@@ -482,7 +482,7 @@ pub type ServeJob = struct {model:prompt.ModelChoice,model_directory:string,mani
 
 // The answer of one request on the open model (the same instruction handling as run()).
 fn answer(context:ref<GpuContext>,stream:ref<GpuStream>,captioner:ref<engine.Captioner>,
-          request:ref<prompt.Request>)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,process,time} {
+          request:ref<prompt.Request>)->Outcome effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   let source_instructions=if request.task==prompt.Task.H3ImageEdit {
     image_edit_refs.instructions(struct.borrow(request,field=instruction),
       array.len(struct.borrow(request,field=attachments)))
@@ -526,7 +526,7 @@ pub fn remove_worker_folder(folder: str) -> unit effects {alloc,fs.meta,fs.read,
 // The kept-loaded worker. Waits for `after` (the previous worker's "closed") before it opens the GPU, writes
 // "ready" (or "failed" with the reason), answers request.json files with response.json, and closes on "release",
 // on a request for another model, or after idle_seconds. Always ends by writing "closed".
-pub fn serve(job:ServeJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,process,time} {
+pub fn serve(job:ServeJob own)->Outcome effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   var owned=job
   let folder=string.copy(struct.borrow(owned,field=folder))
   let closed=path.join(str.view(folder),"closed")

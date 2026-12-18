@@ -195,7 +195,7 @@ fn refresh(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,en
 }
 
 fn load_track(session: ref<desk.Session>, st: ref<State>, source: str)
-    -> unit effects {alloc,env,fs.read,fs.write,net,process,time} {
+    -> unit effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
   say(session, "Decoding the soundtrack…")
   let scratch: string = path.join(system.temp_directory(), text.concat("mm-air-chop-decode-",
     text.concat(str.view(string.from_int(time.monotonic_ns())), ".wav")))
@@ -322,7 +322,7 @@ fn drag_cut(session: ref<desk.Session>, st: ref<State>, event: ref<json.Document
 }
 
 pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Document>, kind: str, id: str,
-               output_root: str) -> Reply effects {alloc,env,fs.meta,fs.read,fs.write,net,process,time} {
+               output_root: str) -> Reply effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
   if kind == "dialog" {
     if desk.boolean(event, "cancelled") { return nothing() }
     let chosen: string = desk.field(event, "value")

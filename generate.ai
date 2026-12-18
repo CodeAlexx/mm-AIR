@@ -1545,7 +1545,7 @@ pub fn inspect_h3_lora(checkpoint: str, scratch_root: str) -> Outcome
 
 fn apply_seedvr2(job:ref<Job>,generated:Outcome own,
                  sender:ref<option<channel.Sender>>)->Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var finished=generated
   if not job.seedvr2_enabled or not finished.succeeded{return finished}
   let source=string.copy(struct.borrow(finished,field=output))
@@ -1569,7 +1569,7 @@ fn apply_seedvr2(job:ref<Job>,generated:Outcome own,
 
 fn apply_relayvsr(job:ref<Job>,generated:Outcome own,
                   sender:ref<option<channel.Sender>>)->Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var finished=generated
   if not job.relayvsr_enabled or not finished.succeeded{return finished}
   let source=string.copy(struct.borrow(finished,field=output))
@@ -1661,7 +1661,7 @@ pub fn run_kandinsky_video(job:KandinskyVideoJob own)->Outcome
 // context is already closed here, so this opens its own GPU context (inside h3_upscale_post).
 fn apply_h3up(job:ref<Job>,generated:Outcome own,
               sender:ref<option<channel.Sender>>)->Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var finished=generated
   if not job.h3up_enabled or not finished.succeeded{return finished}
   let source=string.copy(struct.borrow(finished,field=output))
@@ -1718,7 +1718,7 @@ fn apply_h3up(job:ref<Job>,generated:Outcome own,
 
 fn apply_post(job:ref<Job>,generated:Outcome own,
               sender:ref<option<channel.Sender>>)->Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   if channel.cancellation_requested(sender) { return generated }
   let restored=apply_seedvr2(job,generated,sender)
   if channel.cancellation_requested(sender) { return restored }
@@ -1936,7 +1936,7 @@ fn decode_video_reference(context: ref<GpuContext>, stream: ref<GpuStream>,
                           exact_width: u64, exact_height: u64,
                           match_target: bool)
     -> result<VideoFrames,string>
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   var first: draw.Surface = match media_io.frame(source, scratch, 0, 0) {
     ok(value) => value,
     err(problem) => { return result.err(problem) },
@@ -2026,7 +2026,7 @@ fn video_has_audio(source: str, scratch: str, ordinal: u64)
 fn video_soundtrack(source: str, scratch: str, ordinal: u64,
     max_samples: u64)
     -> result<option<audio_encode.Waveform>,string>
-    effects {alloc,fs.meta,fs.read,fs.write,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
   if not (try video_has_audio(source, scratch, ordinal)) {
     return result.ok(option.none())
   }
@@ -2156,7 +2156,7 @@ pub fn prepare_ref2va_inputs(
     sources: ref<session.Sources>, checkpoint_root: str, manifests: str,
     scratch: str, sender: ref<option<channel.Sender>>, layout: ref<h3_deployment.Layout>)
     -> result<ReferenceInputs,string>
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   // Latent statistics and processor pixel bounds from the model's own config.
   var h3_config: h3_model_config.Config = match session.load_config(sources) {
     ok(value) => value,
@@ -2556,7 +2556,7 @@ fn clean_scratch(scratch: str) -> unit effects {alloc,fs.write} {
 // transformer block store) and every block acquire end within one block of Stop. The binding is
 // cleared before the outcome goes back, so the final progress message is still delivered.
 fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   let signal: string = channel.cancellation_path(sender)
   let armed: bool = str.len(str.view(signal)) != 0 and
     match interrupt.arm(str.view(signal)) { ok(_) => true, err(_) => false }
@@ -2570,7 +2570,7 @@ fn execute(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
 }
 
 fn execute_armed(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   let started_ns=time.monotonic_ns()
   let checkpoint_root: string = match job.model {
     Base => text.copy(str.view(struct.borrow(job, field=checkpoint_root))),
@@ -2978,7 +2978,7 @@ fn execute_armed(job: ref<Job>, sender: ref<option<channel.Sender>>) -> Outcome
 // Static task body used by task.spawn. The Job contains only plain owned data;
 // GPU and channel handles are opened inside the worker.
 fn run_outpaint(job:ref<Job>,sender:ref<option<channel.Sender>>)->Outcome
-    effects{alloc,fs.meta,fs.read,fs.write,gpu,net,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time}{
   let final_output=string.copy(struct.borrow(job,field=output))
   if job.model!=session.Model.Reference or job.task!=session.Task.Ref2VA or
      array.len(struct.borrow(job,field=references))==0{
@@ -3108,7 +3108,7 @@ fn run_outpaint(job:ref<Job>,sender:ref<option<channel.Sender>>)->Outcome
 
 fn track_repair_target(job:ref<Job>,prepared:ref<repair_runtime.Prepared>)
     ->result<unit,string>
-    effects{alloc,fs.meta,fs.read,fs.write,gpu,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time}{
   if not job.two_matte{return result.ok(())}
   var target_job=sam31_mask.Job{
     plugin:string.copy(struct.borrow(job,field=sam3_plugin)),
@@ -3131,7 +3131,7 @@ fn track_repair_target(job:ref<Job>,prepared:ref<repair_runtime.Prepared>)
 // overlap is therefore owned by the later window and no global H3 rerender occurs.
 fn run_rolling_repair(job:ref<Job>,made:ref<repair_plan.RepairPlan>,
                       sender:ref<option<channel.Sender>>)->Outcome
-    effects{alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time}{
   let final_output=string.copy(struct.borrow(job,field=output))
   // Copy scalar configuration before mutating the job. AIR views are live
   // borrows, so retaining repair_settings across the loop would prevent the
@@ -3269,7 +3269,7 @@ fn is_video_path(source:str)->bool effects{alloc}{
 // Ref2VA request with the same character references, prompt and seed, and the
 // window outputs are joined in order.
 pub fn run(source: Job own) -> Outcome
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var job: Job = source
   var ticket: channel.Ticket = ref.swap(
     struct.borrow(job, field=progress), no_progress())

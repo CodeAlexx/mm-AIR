@@ -160,7 +160,7 @@ fn run_expander(request:ref<parameters.H3ImageRequest>,context:ref<GpuContext>,s
 
 // The local Qwen3-VL 8B (the Prompt Lab's model) reads the pictures and rewrites the instruction.
 fn expand_with_qwen(request:ref<parameters.H3ImageRequest>,pe_root:str,scratch:str,aspect:str)
-    ->result<pe.Expansion,string> effects{alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time}{
+    ->result<pe.Expansion,string> effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time}{
   var availability=prompt_lab.discover(prompt_types.ModelChoice.Qwen3VL8B)
   if not availability.available{
     return result.err("The local Qwen3-VL 8B is not installed on this computer")

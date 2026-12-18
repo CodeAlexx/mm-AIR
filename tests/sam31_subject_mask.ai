@@ -6,7 +6,7 @@ import "../sam31_mask.ai" as sam31_mask
 import std.text as text
 
 pub fn main(args:view<str>)->i32
-    effects{alloc,fs.meta,fs.read,fs.write,gpu,io.write,process,time}{
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time}{
   if view.len(args)!=5{
     io.ewrite("usage: sam31_subject_mask SAM31_MODEL SOURCE FRAMES OUT_PREFIX\n")
     return 2

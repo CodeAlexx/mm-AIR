@@ -156,7 +156,7 @@ fn bridge_open(value:Settings,model_file:str)->result<string,string> effects {al
 
 fn bridge_single(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,source:str,
     spec:str,factor:f64,geometry:h3_media.Geometry,scratch:str,output:str)
-    ->result<unit,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    ->result<unit,string> effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   upscale_video.run(context,stream,sources,source,spec,factor,geometry,scratch,output)
 }
 
@@ -185,7 +185,7 @@ fn linked_input(previous:str,previous_frames:u64,clip:str,context:u64,output:str
 fn bridge_chain(context:ref<GpuContext>,stream:ref<GpuStream>,sources:ref<session.Sources>,
     clips:ref<array<string>>,contexts:ref<array<u64>>,spec:str,factor:f64,width:u64,height:u64,work_root:str,
     scratch:str,output:str)
-    ->result<Layout,string> effects {alloc,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    ->result<Layout,string> effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   var file_frames:array<u64> = []
   var at:u64=0
   loop{if at>=array.len(clips){break}
@@ -376,7 +376,7 @@ fn strip_silent(silent:str,output:str,keep:u64)->result<unit,string> effects {al
 // `window_frames` and `overlap_frames` are the job's rolling window (pixel frames, 0 = the AIR default).
 pub fn run(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<array<string>>,output:str,
     work_root:str,value:Settings,window_frames:u64,overlap_frames:u64)->result<Completed,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   let none:array<u64> = []
   run_linked(sources,hint_a,hint_b,clips,none,output,work_root,value,window_frames,overlap_frames)
 }
@@ -386,7 +386,7 @@ pub fn run(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<array<st
 pub fn run_linked(sources:ref<session.Sources>,hint_a:str,hint_b:str,clips:ref<array<string>>,
     contexts:ref<array<u64>>,output:str,work_root:str,value:Settings,window_frames:u64,overlap_frames:u64)
     ->result<Completed,string>
-    effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, net, process, time} {
   if array.len(clips)==0{return result.err("Nothing to upscale")}
   let model_file=try checkpoint(value.kind,hint_a,hint_b)
   let first=array.borrow(clips,0)

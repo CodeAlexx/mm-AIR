@@ -206,14 +206,14 @@ fn encode_crop(raw:str,output:str,width:u64,height:u64,frames:u64)
 
 pub fn prepare(source:str,final_output:str,scratch_root:str,frames:u64,
                settings:ref<Settings>) -> result<Prepared,string>
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   prepare_bounded(source,final_output,scratch_root,frames,settings,0)
 }
 
 // `max_pixels`: the H3 working crop is scaled down to at most this many pixels (the requested size).
 pub fn prepare_bounded(source:str,final_output:str,scratch_root:str,frames:u64,
                settings:ref<Settings>,max_pixels:u64) -> result<Prepared,string>
-    effects {alloc,fs.meta,fs.read,fs.write,gpu,process,time} {
+    effects {alloc, env, fs.meta, fs.read, fs.write, gpu, io.write, process, time} {
   if not settings.preserve_outside {
     return result.err("Masked Character Swap requires Preserve Outside Mask; use ordinary Character Swap for full-frame generation")
   }
