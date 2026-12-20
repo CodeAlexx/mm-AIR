@@ -1,0 +1,109 @@
+// Pose: a photo of a person in, the Krea 2 pose picture out (native AIR DWPose, generate.run_pose), saved to the
+// library like the other results. Also shows Generate's Krea 2 pose controls (gen_krea_pose_*).
+module app.mm_air.pose_tool
+
+import "../AIR/toolkits/desktop/ui.ai" as desk
+import std.json as json
+import std.math as math
+import std.path as path
+import std.text as text
+import "parameters.ai" as parameters
+
+pub type State = struct {
+  photo: string, person: f64, keypoint: f64, max_people: u64, result: string
+}
+
+pub fn create() -> State effects {alloc} {
+  State { photo: string.new(), person: 0.5, keypoint: 0.5, max_people: 0, result: string.new() }
+}
+
+// start: run the Pose job for `photo` with the settings in the state.
+pub type Reply = struct { start: bool }
+
+pub fn owns(id: str) -> bool effects {} { str.starts_with(id, "pose_") }
+
+pub fn say(session: ref<desk.Session>, message: str) -> unit effects {alloc,net,time} {
+  let _ = desk.set_text(session, "pose_status", message)
+  ()
+}
+
+fn count_of(value: f64) -> u64 effects {} {
+  if not math.is_finite(value) or value <= 0.0 { 0 } else { cast.sat(math.round(value)) }
+}
+
+fn show_photo(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,net,time} {
+  let chosen: bool = str.len(str.view(st.photo)) != 0
+  let _ = desk.set_text(session, "pose_source", if chosen { path.basename(str.view(st.photo)) } else { string.copy("No photo") })
+  let _ = desk.picture(session, "pose_photo_picture", str.view(st.photo))
+  let _ = desk.set_bool(session, "pose_photo_empty", "visible", not chosen)
+  let _ = desk.set_bool(session, "pose_make", "sensitive", chosen)
+  ()
+}
+
+/// The finished pose picture (empty clears it).
+pub fn show_result(session: ref<desk.Session>, st: ref<State>, file: str) -> unit effects {alloc,net,time} {
+  let _ = ref.swap(struct.borrow(st, field=result), string.copy(file))
+  let _ = desk.picture(session, "pose_result_picture", file)
+  let _ = desk.set_bool(session, "pose_result_empty", "visible", str.len(file) == 0)
+  ()
+}
+
+pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Document>, kind: str, id: str)
+    -> Reply effects {alloc,net,time} {
+  if kind == "dialog" {
+    if desk.boolean(event, "cancelled") { return Reply { start: false } }
+    let chosen: string = desk.field(event, "value")
+    if id == "pose_open" and str.len(str.view(chosen)) != 0 {
+      if not parameters.is_photo_file(str.view(chosen)) {
+        say(session, "Choose a .png, .jpg or .webp photo")
+        return Reply { start: false }
+      }
+      let _ = ref.swap(struct.borrow(st, field=photo), string.copy(str.view(chosen)))
+      show_photo(session, st)
+      show_result(session, st, "")
+      say(session, "Ready · Make pose")
+    }
+    return Reply { start: false }
+  }
+  if kind == "change" {
+    if id == "pose_person" { struct.set(st, desk.number(event, "value"), field=person) }
+    if id == "pose_keypoint" { struct.set(st, desk.number(event, "value"), field=keypoint) }
+    if id == "pose_people" { struct.set(st, count_of(desk.number(event, "value")), field=max_people) }
+    return Reply { start: false }
+  }
+  if kind != "action" { return Reply { start: false } }
+  if id == "pose_open" {
+    let folder: string = if str.len(str.view(st.photo)) != 0 { path.dirname(str.view(st.photo)) } else { string.new() }
+    let _ = desk.dialog(session, "pose_open", "open", "Open a photo of a person", "", str.view(folder))
+    return Reply { start: false }
+  }
+  if id == "pose_make" {
+    if str.len(str.view(st.photo)) == 0 {
+      say(session, "Open a photo of a person first")
+      return Reply { start: false }
+    }
+    match parameters.validate_pose_detection(st.person, st.keypoint, st.max_people) {
+      ok(_) => {},
+      err(message) => { say(session, str.view(message))
+        return Reply { start: false } },
+    }
+    return Reply { start: true }
+  }
+  Reply { start: false }
+}
+
+/// Generate's Krea 2 pose controls from the current choice.
+pub fn show_krea(session: ref<desk.Session>, file: str, photo: bool, scale: f64, person: f64, keypoint: f64,
+    max_people: u64) -> unit effects {alloc,net,time} {
+  let chosen: bool = str.len(file) != 0
+  let _ = desk.set_text(session, "gen_krea_pose_name", if chosen { path.basename(file) } else { string.copy("None") })
+  let _ = desk.set_bool(session, "gen_krea_pose_clear", "sensitive", chosen)
+  let _ = desk.set_number(session, "gen_krea_pose_kind", "selected", if photo { 1.0 } else { 0.0 })
+  let _ = desk.set_number(session, "gen_krea_pose_scale", "value", scale)
+  let _ = desk.set_number(session, "gen_krea_pose_person", "value", person)
+  let _ = desk.set_number(session, "gen_krea_pose_keypoint", "value", keypoint)
+  let _ = desk.set_number(session, "gen_krea_pose_people", "value", cast.float(max_people))
+  ()
+}
+
+pub fn people_of(value: f64) -> u64 effects {} { count_of(value) }

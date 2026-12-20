@@ -216,8 +216,52 @@ fn result_summaries()->bool effects {alloc,io.write} {
   match parameters.retired_flux3_seed("{\"schema\":\"mm-air.flux3-klein.parameters\",\"prompt\":\"a fox\",\"seed\":5}") { some(value)=>value==5, none=>false, }
 }
 
+// Krea 2 pose from a photo: round trip, the old pose picture / keypoint files unchanged, each bound refused.
+fn krea_pose_photo() -> bool effects {alloc} {
+  var picture = parameters.KreaRequest {prompt:"dancer",seed:7,width:1024,height:1024,output:"/tmp/k.png",loras:[],
+    pose:"/tmp/pose.png",pose_scale:1.25}
+  let old_png = match parameters.encode_krea(picture) { ok(v) => v,err(_) => { return false }, }
+  if text.contains(old_png,"pose_input") or text.contains(old_png,"threshold") { return false }
+  var back = match parameters.decode_krea(old_png) { ok(v) => v,err(_) => { return false }, }
+  if back.pose_photo or back.pose != "/tmp/pose.png" or back.pose_scale != 1.25 { return false }
+  struct.set(picture,string.copy("/tmp/pose.json"),field=pose)
+  match parameters.validate_krea(picture) { ok(_) => {},err(_) => { return false }, }
+  struct.set(picture,string.copy("/tmp/pose.jpg"),field=pose)
+  match parameters.validate_krea(picture) { ok(_) => { return false },err(_) => {}, }
+  var photo = parameters.KreaRequest {prompt:"dancer",seed:7,width:1024,height:1024,output:"/tmp/k.png",loras:[],
+    pose:"/tmp/person.jpg",pose_scale:1.0,pose_photo:true,person_threshold:0.3,keypoint_threshold:0.4,max_people:2}
+  let encoded = match parameters.encode_krea(photo) { ok(v) => v,err(_) => { return false }, }
+  var restored = match parameters.decode_krea(encoded) { ok(v) => v,err(_) => { return false }, }
+  if not restored.pose_photo or restored.pose != "/tmp/person.jpg" or restored.person_threshold != 0.3 or
+     restored.keypoint_threshold != 0.4 or restored.max_people != 2 { return false }
+  // Defaults when a saved photo request leaves the settings out: 0.5 / 0.5 / all.
+  let bare: str = "{\"schema\":\"mm-air.krea2.parameters\",\"version\":1,\"model\":\"krea2-turbo\",\"prompt\":\"d\",\"seed\":1,\"width\":1024,\"height\":1024,\"steps\":8,\"precision\":\"bf16\",\"output\":\"/tmp/k.png\",\"pose\":\"/tmp/p.webp\",\"pose_input\":\"photo\"}"
+  var defaults = match parameters.decode_krea(bare) { ok(v) => v,err(_) => { return false }, }
+  if not defaults.pose_photo or defaults.person_threshold != 0.5 or defaults.keypoint_threshold != 0.5 or
+     defaults.max_people != 0 { return false }
+  struct.set(photo,string.copy("/tmp/pose.json"),field=pose)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  struct.set(photo,string.copy(""),field=pose)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  struct.set(photo,string.copy("/tmp/person.png"),field=pose)
+  match parameters.validate_krea(photo) { ok(_) => {},err(_) => { return false }, }
+  struct.set(photo,1.5,field=person_threshold)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  struct.set(photo,0.5,field=person_threshold)
+  struct.set(photo,-0.1,field=keypoint_threshold)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  struct.set(photo,0.5,field=keypoint_threshold)
+  struct.set(photo,1001,field=max_people)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  match parameters.validate_pose_detection(0.0,1.0,1000) { ok(_) => {},err(_) => { return false }, }
+  let unknown: str = "{\"schema\":\"mm-air.krea2.parameters\",\"version\":1,\"model\":\"krea2-turbo\",\"prompt\":\"d\",\"seed\":1,\"width\":1024,\"height\":1024,\"steps\":8,\"precision\":\"bf16\",\"output\":\"/tmp/k.png\",\"pose\":\"/tmp/p.png\",\"pose_input\":\"sketch\"}"
+  match parameters.decode_krea(unknown) { ok(_) => { return false },err(_) => {}, }
+  true
+}
+
 pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.read,io.write} {
   if not lora_round_trip() { return 1 }
+  if not krea_pose_photo() { return 1 }
   if not result_summaries() { return 1 }
   if not h3_lora_round_trip() { return 1 }
   var krea = parameters.KreaRequest {prompt:"mechanical robot reference",seed:9007199254740993,

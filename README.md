@@ -1290,6 +1290,14 @@ Krea deployment uses `MM_AIR_KREA_MODEL` (Turbo checkpoint),
 `MM_AIR_KREA_VAE_CONFIG`, and `MM_AIR_KREA_MANIFEST_ROOT` (the prepared native
 Krea manifest directory). Missing locations are reported before a worker opens
 the GPU. Paths are deployment configuration, not compiled-in machine paths.
+Krea pose control also needs `MM_AIR_KREA_POSE_RELEASE` (the Pose Control-LoRA
+release). **Pose** in Generate's Krea controls takes a pose picture (.png, or a
+keypoint .json) or, with *The picture is: Photo of a person*, a photo: native AIR
+DWPose finds the people (Person threshold 0.5, Keypoint threshold 0.5, Max people
+0 = all) and draws the pose picture at the Krea size beside the output
+(`NAME.pose.png`). The **Pose** screen makes that pose picture from a photo at the
+photo's own size and adds it to the library. DWPose reads `yolox_l.onnx` and
+`dw-ll_ucoco_384.onnx` from `MM_AIR_DWPOSE_DIR` (default `~/models/dwpose`).
 
 The app also accepts optional `UI CSS AIR-UI` positional overrides for focused
 desktop testing. `Ctrl+1` through `Ctrl+6` select Generate, Edit, Image Edit,

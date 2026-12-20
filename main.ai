@@ -38,6 +38,7 @@ import "face_fix.ai" as face_fix
 import "people.ai" as people
 import "pick.ai" as pick
 import "chopper.ai" as chopper
+import "pose_tool.ai" as pose_tool
 import "outpaint.ai" as outpaint
 import "outpaint_runtime.ai" as outpaint_runtime
 import "repair_runtime.ai" as repair_runtime
@@ -1263,6 +1264,8 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
     (wanted=="" or text.contains("prompt enhance enhancer upsample upsampler rewrite",wanted)))
   let _=desk.set_bool(session,"gen_krea_sampling","visible",krea and
     (wanted=="" or text.contains("krea resolution schedule scheduler solver sampler steps",wanted)))
+  let _=desk.set_bool(session,"gen_krea_pose","visible",krea and
+    (wanted=="" or text.contains("krea pose photo person keypoint people skeleton control scale",wanted)))
   let _ = desk.set_bool(session,"gen_seed_group","visible",wanted == "" or
     text.contains("seed random deterministic",wanted))
   let _ = desk.set_bool(session,"gen_h3_core_group","visible",not image_model and
@@ -2038,6 +2041,7 @@ fn select_mode(session: ref<desk.Session>, mode: str) -> unit effects {alloc,net
   let _ = desk.set_bool(session, "nav_control", "active", mode == "control")
   let _ = desk.set_bool(session, "nav_prompt", "active", mode == "prompt")
   let _ = desk.set_bool(session, "nav_chop", "active", mode == "chop")
+  let _ = desk.set_bool(session, "nav_pose", "active", mode == "pose")
   let _ = desk.set_bool(session, "nav_settings", "active", mode == "settings")
   let title: str = if mode == "edit" { "Edit" }
     else if mode=="image_edit"{"Image Edit"}
@@ -2045,6 +2049,7 @@ fn select_mode(session: ref<desk.Session>, mode: str) -> unit effects {alloc,net
     else if mode == "control" { "H3 ControlNet" }
     else if mode == "prompt" { "Prompt Lab / Director" }
     else if mode == "chop" { "Audio chopper" }
+    else if mode == "pose" { "Pose" }
     else if mode == "settings" { "Settings" }
     else { "Generate" }
   let _ = desk.set_text(session, "active_mode", title)
@@ -2436,6 +2441,14 @@ pub fn main(args: view<str>) -> i32
   }
   var current: array<library.Item> = []
   var chop_state = chopper.create()
+  // Pose (pose_tool.ai) and Generate's Krea 2 pose: the chosen pose picture / photo and its settings.
+  var pose_state = pose_tool.create()
+  var krea_pose_file: string = string.new()
+  var krea_pose_photo: bool = false
+  var krea_pose_scale: f64 = 1.0
+  var krea_pose_person: f64 = 0.5
+  var krea_pose_keypoint: f64 = 0.5
+  var krea_pose_people: u64 = 0
   var selected_visual: string = string.new()
   var selected_audio: string = string.new()
   var saved_parameters: string = string.new()
@@ -2563,6 +2576,7 @@ pub fn main(args: view<str>) -> i32
     var batch_synthetic: bool = false
     var copies: array<task<result<string, string>>> = array.new()
     var side_jobs: array<task<result<string, string>>> = array.new()
+    var pose_jobs: array<task<generation.Outcome>> = array.new()
     var pack_jobs: array<task<result<string, string>>> = array.new()
     var side_by_side_from: string = string.new()
     var prompt_jobs: array<task<prompt_lab.Outcome>> = array.new()
@@ -3420,6 +3434,14 @@ pub fn main(args: view<str>) -> i32
                   saved_krea_height=height
                   output_media = string.copy(struct.borrow(request,field=output))
                   saved_krea_output = string.copy(output_media)
+                  krea_pose_file = string.copy(struct.borrow(request,field=pose))
+                  krea_pose_photo = request.pose_photo
+                  krea_pose_scale = request.pose_scale
+                  krea_pose_person = request.person_threshold
+                  krea_pose_keypoint = request.keypoint_threshold
+                  krea_pose_people = request.max_people
+                  pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
+                    krea_pose_keypoint,krea_pose_people)
                   model_index = parameters.krea_model_index()
                   resolution_index = h3.resolution_custom()
                   let _ = desk.set_number(session,"gen_model","selected",cast.float(model_index))
@@ -3641,6 +3663,38 @@ pub fn main(args: view<str>) -> i32
                     let _=desk.set_text(session,"status","Reference pack saved")
                   },
                   err(message) => { let _=desk.set_text(session,"status",message) },
+                }
+              },
+              none => {},
+            }
+          }
+          if array.len(pose_jobs) != 0 {
+            match task.wait_any(pose_jobs, 0) {
+              some(_) => {
+                var made: generation.Outcome = task.join(option.unwrap(array.pop(pose_jobs)))
+                let _ = desk.set_bool(session, "pose_make", "sensitive", true)
+                pose_tool.say(session, struct.borrow(made, field=message))
+                if made.succeeded {
+                  // A pose picture of an adult photo is adult too.
+                  var pose_from:array<string> = [string.copy(str.view(struct.borrow(pose_state, field=photo)))]
+                  safe_mode.inherit(safe,struct.borrow(made, field=output),pose_from)
+                  match library.prep_output(struct.borrow(made, field=output), "") {
+                    ok(item) => {
+                      var held: library.Item = item
+                      array.push(current, library.item_with_postprocess(
+                        struct.borrow(held, field=path), struct.borrow(held, field=thumbnail),
+                        struct.borrow(held, field=parameters), struct.borrow(held, field=postprocess)))
+                      array.push(history, held)
+                      show_gallery_items(session,safe,history_newest,"gen_current",current)
+                      show_gallery_items(session,safe,history_newest,"gen_history",history)
+                      let _ = desk.set_bool(session,"gen_current_empty","visible",safe_mode.visible_count(safe,current)==0)
+                      let _ = desk.set_bool(session,"gen_history_empty","visible",safe_mode.visible_count(safe,history)==0)
+                      match library.save_history(history) { ok(_) => {}, err(message) => { io.ewrite(text.concat(message, "\n")) } }
+                    },
+                    err(message) => { io.ewrite(text.concat(message, "\n")) },
+                  }
+                  pose_tool.show_result(session, pose_state, struct.borrow(made, field=output))
+                  io.write(text.concat("mm-air pose=", text.concat(struct.borrow(made, field=output), "\n")))
                 }
               },
               none => {},
@@ -4388,6 +4442,37 @@ pub fn main(args: view<str>) -> i32
             }
             continue
           }
+          // ---- Pose (pose_tool.ai): a photo of a person in, the pose picture out, saved to the library.
+          if pose_tool.owns(str.view(id)) {
+            if kind=="dialog" and not desk.boolean(event,"cancelled") {
+              var pose_picked=desk.dialog_paths(event)
+              if safe_mode.any_blocked(safe,pose_picked){
+                pose_tool.say(session,"Kept out by Safe mode")
+                continue}
+            }
+            var pose_reply = pose_tool.handle(session,pose_state,event,str.view(kind),str.view(id))
+            if pose_reply.start {
+              if array.len(generations) != 0 or array.len(pose_jobs) != 0 {
+                pose_tool.say(session,"Wait until the current generation has finished")
+                continue
+              }
+              match library.unused_output(str.view(output_directory),"pose",".png") {
+                ok(output) => {
+                  free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),0)
+                  prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
+                  var work = generation.PoseJob {photo:string.copy(str.view(struct.borrow(pose_state,field=photo))),
+                    output:output,person_threshold:pose_state.person,keypoint_threshold:pose_state.keypoint,
+                    max_people:pose_state.max_people}
+                  array.push(pose_jobs,task.spawn(work,fn=generation.run_pose))
+                  let _ = desk.set_bool(session,"pose_make","sensitive",false)
+                  pose_tool.show_result(session,pose_state,"")
+                  pose_tool.say(session,"Finding the pose in the photo")
+                },
+                err(message) => { pose_tool.say(session,str.view(message)) },
+              }
+            }
+            continue
+          }
           // ---- Safe mode (Settings section and the Adult toggle on results)
           if id=="nav_settings" or id=="show_settings" {
             safe_mode.reload(safe)
@@ -4647,6 +4732,15 @@ pub fn main(args: view<str>) -> i32
                   let _=desk.set_bool(session,"gen_h3image_pack_make","sensitive",false)
                   let _=desk.set_bool(session,"generate_action","sensitive",false)
                   let _=desk.set_text(session,"status","Making the reference pack")
+                }
+                continue
+              }
+              if id == "gen_krea_pose_choose" {
+                var chosen = desk.dialog_paths(event)
+                if array.len(chosen)!=0{
+                  krea_pose_file=string.copy(str.view(array.borrow(chosen,0)))
+                  pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
+                    krea_pose_keypoint,krea_pose_people)
                 }
                 continue
               }
@@ -5401,6 +5495,8 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.focus(session,"prompt_input")
               continue }
             if id == "nav_chop" { select_mode(session, "chop")
+              continue }
+            if id == "nav_pose" { select_mode(session, "pose")
               continue }
             if id == "nav_settings" { select_mode(session, "settings")
               continue }
@@ -6523,6 +6619,16 @@ pub fn main(args: view<str>) -> i32
               generate_pack_strength=desk.number(event,"value")
               continue
             }
+            if id=="gen_krea_pose_kind"{ krea_pose_photo=desk.number(event,"value")>=1.0
+              continue }
+            if id=="gen_krea_pose_scale"{ krea_pose_scale=desk.number(event,"value")
+              continue }
+            if id=="gen_krea_pose_person"{ krea_pose_person=desk.number(event,"value")
+              continue }
+            if id=="gen_krea_pose_keypoint"{ krea_pose_keypoint=desk.number(event,"value")
+              continue }
+            if id=="gen_krea_pose_people"{ krea_pose_people=pose_tool.people_of(desk.number(event,"value"))
+              continue }
             if id=="qwen_edit_lora_strength"{
               if array.len(qwen_edit_lora)>0{
                 struct.set(array.borrow(qwen_edit_lora,0),desk.number(event,"value"),field=strength)
@@ -7551,6 +7657,18 @@ pub fn main(args: view<str>) -> i32
                 string.new()
               } else { path.dirname(str.view(swap_source_video)) }
               let _ = desk.dialog(session,id,"open","Choose Character Swap source video","",str.view(folder))
+              continue
+            }
+            if id == "gen_krea_pose_choose" {
+              let folder=if str.len(str.view(krea_pose_file))==0 {string.new()}
+                else {path.dirname(str.view(krea_pose_file))}
+              let _=desk.dialog(session,id,"open",if krea_pose_photo{"Choose a photo of a person"}else{"Choose a pose picture"},
+                "",str.view(folder))
+              continue
+            }
+            if id == "gen_krea_pose_clear" {
+              krea_pose_file=string.new()
+              pose_tool.show_krea(session,"",krea_pose_photo,krea_pose_scale,krea_pose_person,krea_pose_keypoint,krea_pose_people)
               continue
             }
             if id == "gen_h3image_pack_choose" {
@@ -9991,7 +10109,10 @@ pub fn main(args: view<str>) -> i32
               }
               if model_index == parameters.krea_model_index() {
                 var request = parameters.KreaRequest {prompt:string.copy(prompt),seed:seed,
-                  width:width,height:height,output:string.copy(output_media),loras:parameters.clone_loras(generate_loras)}
+                  width:width,height:height,output:string.copy(output_media),loras:parameters.clone_loras(generate_loras),
+                  pose:string.copy(str.view(krea_pose_file)),pose_scale:krea_pose_scale,
+                  pose_photo:krea_pose_photo,person_threshold:krea_pose_person,keypoint_threshold:krea_pose_keypoint,
+                  max_people:krea_pose_people}
                 if id == "gen_save_parameters" {
                   match parameters.encode_krea(request) {
                     ok(value) => { save_parameter_snapshot(session,output_directory,value) },

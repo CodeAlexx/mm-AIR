@@ -53,6 +53,7 @@ import std.inference.krea2.config as krea_config
 import std.inference.krea2.attention as krea_attention
 import std.inference.krea2.lora as krea_lora
 import std.inference.krea2.pose_control as krea_pose
+import ".air/deps/dwpose/pose_photo.ai" as pose_photo
 import std.inference.krea2.sampler as krea_sampler
 import ".air/deps/qwenimage21/session.ai" as qwen_image_session
 import ".air/deps/qwenimage21/generate.ai" as qwen_image_generate
@@ -772,8 +773,23 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
       err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
     }
     let is_json = text.ends_with(text.lower_ascii(struct.borrow(request,field=pose)),".json")
+    // A photo of a person: DWPose finds the people and the pose picture is drawn at the request size beside
+    // the output (OUTPUT stem + ".pose.png"); the pose run then takes that picture.
+    var pose_png = if is_json { string.new() } else { string.copy(struct.borrow(request,field=pose)) }
+    if request.pose_photo {
+      report(sender,"Finding the pose in the photo")
+      let made: str = str.view(struct.borrow(request,field=output))
+      let drawn: string = if text.ends_with(made,".png") {
+        text.concat(str.slice(made,0,str.len(made)-4),".pose.png") } else { text.concat(made,".pose.png") }
+      match pose_from_photo(struct.borrow(request,field=pose),str.view(drawn),
+          pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people),
+          request.width,request.height) {
+        ok(_) => { pose_png = string.copy(str.view(drawn)) },
+        err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
+      }
+    }
     let condition = krea_pose.Request {release:release,
-      pose_png:if is_json { string.new() } else { string.copy(struct.borrow(request,field=pose)) },
+      pose_png:pose_png,
       keypoints:if is_json { string.copy(struct.borrow(request,field=pose)) } else { string.new() },
       prompt:string.copy(struct.borrow(request,field=prompt)),seed:seed,control_scale:cast.float(request.pose_scale),
       width:0,height:0,trace_dir:string.new()}
@@ -1611,6 +1627,51 @@ fn apply_kvsr(job:ref<Job>,generated:Outcome own,
 }
 
 // A finished picture through Kandinsky ImageSR, run after the generation like a generation of its own.
+// ---- Pose from a photo (native AIR DWPose, models/dwpose/pose_photo.ai) ----
+// The DWPose folder (yolox_l.onnx, dw-ll_ucoco_384.onnx): MM_AIR_DWPOSE_DIR, else ~/models/dwpose
+// (the AIR pose tools' own default).
+pub fn dwpose_directory() -> result<string,string> effects {alloc,env,fs.read,fs.meta} {
+  match try runtime_config.value("MM_AIR_DWPOSE_DIR") {
+    some(value) => { if str.len(str.view(value)) != 0 { return result.ok(value) } },
+    none => {},
+  }
+  match system.home_directory() {
+    some(home) => result.ok(path.join(str.view(home),"models/dwpose")),
+    none => result.err("Set MM_AIR_DWPOSE_DIR"),
+  }
+}
+
+pub fn pose_detection(person:f64,keypoint:f64,max_people:u64) -> pose_photo.Settings effects {} {
+  pose_photo.Settings {person_confidence:person,keypoint_confidence:keypoint,max_people:max_people}
+}
+
+// Photo -> pose picture PNG at `out` (to_w/to_h 0 = the photo's own size, else cover + center crop).
+pub fn pose_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,to_h:u64)
+    -> result<u64,string> effects {alloc,env,fs.meta,fs.read,fs.write,gpu} {
+  let directory = try dwpose_directory()
+  var found: pose_photo.Condition = try pose_photo.condition(str.view(directory),photo,settings,to_w,to_h)
+  let people: u64 = array.len(struct.borrow(struct.borrow(found,field=record),field=values)) / 51
+  if people == 0 { return result.err("No person was found in the photo") }
+  try pose_photo.write(found,out,"")
+  result.ok(people)
+}
+
+// The Pose tool: a photo of a person in, the Krea 2 pose picture (at the photo's size) out.
+pub type PoseJob=struct {photo:string,output:string,person_threshold:f64,keypoint_threshold:f64,max_people:u64}
+
+pub fn run_pose(job:PoseJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,time} {
+  var owned=job
+  let output=string.copy(struct.borrow(owned,field=output))
+  let started=time.monotonic_ns()
+  match pose_from_photo(struct.borrow(owned,field=photo),str.view(output),
+      pose_detection(owned.person_threshold,owned.keypoint_threshold,owned.max_people),0,0){
+    ok(people)=>outcome_metrics(true,str.view(output),str.view(text.concat("Pose picture saved · ",
+      str.view(text.concat(str.view(string.from_int(people)),if people==1{" person"}else{" people"})))),
+      (time.monotonic_ns()-started)/1000000,0),
+    err(message)=>outcome(false,str.view(output),str.view(message)),
+  }
+}
+
 pub type KandinskyPictureJob=struct {source:string,output:string,scale:u64,progress:channel.Ticket}
 
 pub fn run_kandinsky_picture(job:KandinskyPictureJob own)->Outcome

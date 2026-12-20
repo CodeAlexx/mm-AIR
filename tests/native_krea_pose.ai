@@ -6,12 +6,23 @@ import std.text as text
 
 // One real MM-Air Krea pose-control generation through the application's own worker
 // (generation.run_krea_cancelable) with the deployment's runtime configuration: arguments are
-// POSE(.png|.json) OUTPUT.png PROMPT SEED SCALE.
+// POSE(.png|.json) OUTPUT.png PROMPT SEED SCALE, or PHOTO OUTPUT.png PROMPT SEED SCALE photo [PERSON KEYPOINT PEOPLE]
+// for a pose from a photo of a person (defaults 0.5 0.5 0).
 pub fn main(args:view<str>)->i32
     effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,net,process,thread,time} {
-  if view.len(args)!=6 {
-    io.ewrite("usage: krea-pose-generate POSE OUTPUT.png PROMPT SEED SCALE\n")
+  if view.len(args)!=6 and view.len(args)!=7 and view.len(args)!=10 {
+    io.ewrite("usage: krea-pose-generate POSE OUTPUT.png PROMPT SEED SCALE [photo [PERSON KEYPOINT PEOPLE]]\n")
     return 1
+  }
+  let photo:bool=view.len(args)>=7
+  if photo and view.get(args,6)!="photo"{return 1}
+  var person:f64=0.5
+  var keypoint:f64=0.5
+  var people:u64=0
+  if view.len(args)==10{
+    person=match text.parse_f64(view.get(args,7)){some(value)=>value,none=>{return 2},}
+    keypoint=match text.parse_f64(view.get(args,8)){some(value)=>value,none=>{return 2},}
+    people=match text.parse_u64(view.get(args,9)){some(value)=>value,none=>{return 2},}
   }
   let seed=match text.parse_i64(view.get(args,4)){some(value)=>value,none=>{return 2},}
   let scale=match text.parse_f64(view.get(args,5)){some(value)=>value,none=>{return 3},}
@@ -21,7 +32,8 @@ pub fn main(args:view<str>)->i32
   var receiver=match channel.open(128,1024){ok(value)=>value,err(_)=>{return 5},}
   var request=parameters.KreaRequest{prompt:string.copy(view.get(args,3)),seed:seed,
     width:1024,height:1024,output:string.copy(view.get(args,2)),loras:[],
-    pose:string.copy(view.get(args,1)),pose_scale:scale}
+    pose:string.copy(view.get(args,1)),pose_scale:scale,
+    pose_photo:photo,person_threshold:person,keypoint_threshold:keypoint,max_people:people}
   var work=generation.KreaCancelableJob{
     job:generation.KreaJob{sources:sources,request:request,progress:channel.ticket(receiver)},
     cancel_path:""}

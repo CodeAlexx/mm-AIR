@@ -834,9 +834,32 @@ pub fn decode_moss(source:str) -> result<MossRequest,string> effects {alloc} {
 // .json rendered at its own canvas); empty = ordinary Krea 2 Turbo. With a pose the run takes the
 // Krea-2 Pose Control-LoRA release (MM_AIR_KREA_POSE_RELEASE) at the pose's native size; `pose_scale`
 // is its control scale (1.0 frozen default, 1.25 to 1.5 stronger).
+// `pose_photo`: `pose` is a photo of a person instead; native DWPose finds the people (person and keypoint
+// thresholds, max people 0 = all: the pose pack's defaults 0.5 / 0.5 / 0) and the pose picture is drawn from them
+// at the request size (cover + center crop), then the pose run above takes it.
 pub type KreaRequest = struct {
   prompt:string,seed:i64,width:u64,height:u64,output:string,loras:array<LoraEntry>,
-  pose:string = "",pose_scale:f64 = 1.0
+  pose:string = "",pose_scale:f64 = 1.0,
+  pose_photo:bool = false,person_threshold:f64 = 0.5,keypoint_threshold:f64 = 0.5,max_people:u64 = 0
+}
+
+// The photo-to-pose settings shared by Krea pose from a photo and the Pose tool.
+pub fn validate_pose_detection(person:f64,keypoint:f64,max_people:u64)->result<unit,string> effects {alloc} {
+  if not math.is_finite(person) or person < 0.0 or person > 1.0 {
+    return result.err("Person threshold must be from 0 to 1 (0.5 is the default)")
+  }
+  if not math.is_finite(keypoint) or keypoint < 0.0 or keypoint > 1.0 {
+    return result.err("Keypoint threshold must be from 0 to 1 (0.5 is the default)")
+  }
+  if max_people > 1000 { return result.err("Max people must be from 0 (all) to 1000") }
+  result.ok(())
+}
+
+// A photo of a person: a PNG, JPEG or WebP picture.
+pub fn is_photo_file(file:str)->bool effects {alloc} {
+  let lowered = text.lower_ascii(file)
+  text.ends_with(lowered,".png") or text.ends_with(lowered,".jpg") or
+    text.ends_with(lowered,".jpeg") or text.ends_with(lowered,".webp")
 }
 pub type QwenImageRequest = struct {
   prompt:string,output:string,source:string,references:array<string>,
@@ -1106,9 +1129,17 @@ pub fn validate_krea(request: ref<KreaRequest>) -> result<unit,string> effects {
     return result.err("Choose a .png output for Krea 2 Turbo")
   }
   try validate_loras(struct.borrow(request,field=loras))
+  if request.pose_photo and request.pose == "" {
+    return result.err("Choose a photo of a person for the pose")
+  }
   if request.pose != "" {
     let lowered = text.lower_ascii(struct.borrow(request,field=pose))
-    if not text.ends_with(lowered,".png") and not text.ends_with(lowered,".json") {
+    if request.pose_photo {
+      if not is_photo_file(struct.borrow(request,field=pose)) {
+        return result.err("The photo of a person must be a .png, .jpg or .webp picture")
+      }
+      let _ = try validate_pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people)
+    } else if not text.ends_with(lowered,".png") and not text.ends_with(lowered,".json") {
       return result.err("Pose control takes a .png skeleton raster or a .json keypoint file")
     }
     if not math.is_finite(request.pose_scale) or request.pose_scale <= 0.0 or request.pose_scale > 3.0 {
@@ -1141,6 +1172,12 @@ pub fn encode_krea(request: ref<KreaRequest>) -> result<string,string> effects {
   if request.pose != "" {
     codec.field_text(out,"pose",struct.borrow(request,field=pose))
     codec.field_f64(out,"pose_scale",request.pose_scale)
+    if request.pose_photo {
+      codec.field_text(out,"pose_input","photo")
+      codec.field_f64(out,"person_threshold",request.person_threshold)
+      codec.field_f64(out,"keypoint_threshold",request.keypoint_threshold)
+      codec.field_u64(out,"max_people",request.max_people)
+    }
   }
   codec.key(out,"loras")
   codec.begin_array(out)
@@ -1186,11 +1223,34 @@ pub fn decode_krea(source: str) -> result<KreaRequest,string> effects {alloc} {
         some(node) => match json.as_f64(document,node) { some(value) => value, none => { return result.err("Expected numeric pose_scale") } },
         none => 1.0,
       }
+      match json.get(document,json.root(),"pose_input") {
+        some(_) => {
+          let kind = try string_field(document,"pose_input")
+          if kind == "photo" { request.pose_photo = true }
+          else if kind != "pose" { return result.err("Unknown pose picture kind") }
+        },
+        none => {},
+      }
+      if request.pose_photo {
+        request.person_threshold = try optional_f64(document,"person_threshold",0.5)
+        request.keypoint_threshold = try optional_f64(document,"keypoint_threshold",0.5)
+        request.max_people = match json.get(document,json.root(),"max_people") {
+          some(_) => try count(document,"max_people"), none => 0,
+        }
+      }
     },
     none => {},
   }
   try validate_krea(request)
   result.ok(request)
+}
+
+fn optional_f64(document: ref<json.Document>,name:str,fallback:f64) -> result<f64,string> effects {alloc} {
+  match json.get(document,json.root(),name) {
+    some(node) => match json.as_f64(document,node) {
+      some(value) => result.ok(value), none => result.err(text.concat("Expected numeric ",name)) },
+    none => result.ok(fallback),
+  }
 }
 
 fn decode_loras(document: ref<json.Document>) -> result<array<LoraEntry>,string> effects {alloc} {

@@ -1,0 +1,26 @@
+module app.mm_air.tests.pose_tool_generate
+import "../generate.ai" as generation
+import std.text as text
+
+// One real Pose tool run through the application's own job (generation.run_pose) with the deployment's runtime
+// configuration: PHOTO OUTPUT.png [PERSON KEYPOINT PEOPLE] (defaults 0.5 0.5 0).
+pub fn main(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,time} {
+  if view.len(args)!=3 and view.len(args)!=6 {
+    io.ewrite("usage: pose-tool-generate PHOTO OUTPUT.png [PERSON KEYPOINT PEOPLE]\n")
+    return 1
+  }
+  var person:f64=0.5
+  var keypoint:f64=0.5
+  var people:u64=0
+  if view.len(args)==6{
+    person=match text.parse_f64(view.get(args,3)){some(value)=>value,none=>{return 2},}
+    keypoint=match text.parse_f64(view.get(args,4)){some(value)=>value,none=>{return 2},}
+    people=match text.parse_u64(view.get(args,5)){some(value)=>value,none=>{return 2},}
+  }
+  var work=generation.PoseJob{photo:string.copy(view.get(args,1)),output:string.copy(view.get(args,2)),
+    person_threshold:person,keypoint_threshold:keypoint,max_people:people}
+  var outcome=generation.run_pose(work)
+  io.write(text.concat("MM-Air Pose: ",outcome.message))
+  io.write("\n")
+  if outcome.succeeded{0}else{3}
+}

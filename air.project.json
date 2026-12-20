@@ -22,6 +22,7 @@
         "name": "krea-pose-generate",
         "entry": "tests/native_krea_pose.ai"
       },
+      {"name": "pose-tool-generate", "entry": "tests/pose_tool_generate.ai"},
       {
         "name": "image-generate",
         "entry": "tests/native_image_generate.ai"
@@ -303,6 +304,7 @@
     "audio_chop.ai",
     "audio_chop_io.ai",
     "chopper.ai",
+    "pose_tool.ai",
     "native_movie.ai",
     "native_krea.ai",
     "native_flux1.ai",
@@ -324,6 +326,7 @@
   },
   "dependencies": {
     "flux1": {"path": "../AIR/models/flux1", "version": ">=0.1.0"},
+    "dwpose": {"path": "../AIR/models/dwpose", "version": ">=0.1.0"},
     "moss_image": {"path": "../AIR/models/moss_image", "version": ">=0.1.0"},
     "fibo2": {"path": "../AIR/models/fibo2", "version": ">=0.1.0"},
     "ideogram46": {"path": "../AIR/models/ideogram46", "version": ">=0.1.0"},
