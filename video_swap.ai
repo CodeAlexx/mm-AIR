@@ -6,6 +6,7 @@ module app.mm_air.video_swap
 
 import "swap_masks.ai" as swap_masks
 import "pick.ai" as pick
+import "video_length.ai" as video_length
 import ".air/deps/sam31/video.ai" as sam31
 import std.files as files
 import std.path as path
@@ -117,7 +118,7 @@ pub fn run_pick(request:Request own,person:ref<pick.Pick>) -> Outcome
   let frames:u64=struct.borrow(manifest,field=part).frames
   Outcome{succeeded:true,
     message:text.concat("Video Swap masks ready · ",text.concat(
-      str.view(string.from_int(frames))," frames · check the preview, then Run")),
+      str.view(video_length.seconds_text(frames,24))," s · check the preview, then Run")),
     manifest:string.copy(str.view(manifest_path)),
     edit_source:string.copy(struct.borrow(struct.borrow(manifest,field=edit_source),field=video)),
     part_video:string.copy(struct.borrow(manifest,field=part_video)),

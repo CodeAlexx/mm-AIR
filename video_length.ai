@@ -1,0 +1,73 @@
+// Video length in seconds <-> frames, rounded to the lengths each video model can make.
+// Pure and CPU only; every screen that shows a length in seconds uses this one module.
+// Grids: H3 17n+5 frames (22 is the shortest useful clip), LTX 8n+1, Wan and Kandinsky 4n+1, any: every count.
+// Frames stay what is stored and sent to the model; seconds are what the user reads and types.
+module app.mm_air.video_length
+import std.math as math
+
+pub fn grid_h3() -> u64 effects {} { 0 }
+pub fn grid_ltx() -> u64 effects {} { 1 }
+pub fn grid_wan() -> u64 effects {} { 2 }
+pub fn grid_kandinsky() -> u64 effects {} { 2 }
+pub fn grid_any() -> u64 effects {} { 3 }
+
+pub fn mode_nearest() -> u64 effects {} { 0 }
+pub fn mode_down() -> u64 effects {} { 1 }
+pub fn mode_up() -> u64 effects {} { 2 }
+
+// Frames per grid step and the frame count at n=0.
+pub fn step(grid: u64) -> u64 effects {} {
+  if grid == 0 { 17 } else if grid == 1 { 8 } else if grid == 2 { 4 } else { 1 }
+}
+pub fn base(grid: u64) -> u64 effects {} {
+  if grid == 0 { 5 } else if grid == 1 or grid == 2 { 1 } else { 0 }
+}
+pub fn frames_for(grid: u64, n: u64) -> u64 effects {} { base(grid) + step(grid) * n }
+// The shortest clip is n=1 (22 frames for H3, 9 for LTX, 5 for Wan, 1 for any).
+pub fn min_frames(grid: u64) -> u64 effects {} { frames_for(grid, 1) }
+
+// Frames in `seconds` at `fps`, to the nearest frame (0 for non-finite, negative or zero input).
+pub fn frames_from_seconds(seconds: f64, fps: u64) -> u64 effects {} {
+  if not math.is_finite(seconds) or seconds <= 0.0 or fps == 0 { return 0 }
+  cast.sat(math.round(seconds * cast.float(fps)))
+}
+
+pub fn seconds_from_frames(frames: u64, fps: u64) -> f64 effects {} {
+  if fps == 0 { return 0.0 }
+  cast.float(frames) / cast.float(fps)
+}
+
+// The grid step count n for a frame count (at least 1).
+pub fn n_for_frames(grid: u64, frames: u64, mode: u64) -> u64 effects {} {
+  let b: u64 = base(grid)
+  let s: u64 = step(grid)
+  var n: u64 = 0
+  if frames > b {
+    let d: u64 = frames - b
+    n = if mode == 1 { d / s } else if mode == 2 { (d + s - 1) / s } else { (2 * d + s) / (2 * s) }
+  }
+  if n < 1 { n = 1 }
+  n
+}
+
+// A frame count on the model grid (never below the shortest clip).
+pub fn snap_frames(grid: u64, frames: u64, mode: u64) -> u64 effects {} {
+  frames_for(grid, n_for_frames(grid, frames, mode))
+}
+
+// Typed seconds to the frame count sent to the model.
+pub fn frames_for_seconds(grid: u64, seconds: f64, fps: u64, mode: u64) -> u64 effects {} {
+  snap_frames(grid, frames_from_seconds(seconds, fps), mode)
+}
+
+// Seconds with two decimals, e.g. "5.17".
+pub fn seconds_text(frames: u64, fps: u64) -> string effects {alloc} {
+  if fps == 0 { return string.copy("0.00") }
+  let hundredths: u64 = (frames * 100 + fps / 2) / fps
+  var out: string = string.from_int(hundredths / 100)
+  string.append(out, ".")
+  let fraction: u64 = hundredths % 100
+  if fraction < 10 { string.append(out, "0") }
+  string.append(out, string.from_int(fraction))
+  out
+}

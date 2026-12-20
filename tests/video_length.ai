@@ -1,0 +1,69 @@
+// CPU checks of the shared seconds <-> frames mapping (video_length.ai) on every model grid.
+module app.mm_air.tests.video_length
+import "../video_length.ai" as length
+import "../audio_chop.ai" as chop
+import std.text as text
+
+fn expect(ok: bool, message: str) -> unit effects {alloc,io.write} {
+  if not ok {
+    io.ewrite(text.concat("FAIL ", text.concat(message, "\n")))
+    panic "video length check failed"
+  }
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc,io.write} {
+  let h3: u64 = length.grid_h3()
+  let ltx: u64 = length.grid_ltx()
+  let wan: u64 = length.grid_wan()
+  let any: u64 = length.grid_any()
+  let near: u64 = length.mode_nearest()
+
+  // Grids: H3 17n+5, LTX 8n+1, Wan and Kandinsky 4n+1, any count.
+  expect(length.min_frames(h3) == 22, "h3 shortest clip")
+  expect(length.min_frames(ltx) == 9, "ltx shortest clip")
+  expect(length.min_frames(wan) == 5, "wan shortest clip")
+  expect(length.grid_kandinsky() == wan, "kandinsky shares the wan grid")
+  expect(length.min_frames(any) == 1, "any shortest clip")
+
+  // Seconds to the frames the model gets (24 fps).
+  expect(length.frames_from_seconds(5.0, 24) == 120, "5 s is 120 frames")
+  expect(length.frames_for_seconds(h3, 5.0, 24, near) == 124, "5 s on H3 is 124 frames")
+  expect(length.frames_for_seconds(ltx, 5.0, 24, near) == 121, "5 s on LTX is 121 frames")
+  expect(length.frames_for_seconds(wan, 5.0, 24, near) == 121, "5 s on Wan is 121 frames")
+  expect(length.frames_for_seconds(wan, 5.0, 16, near) == 81, "5 s on Wan at 16 fps is 81 frames")
+  expect(length.frames_for_seconds(any, 5.0, 30, near) == 150, "5 s at 30 fps is 150 frames")
+  expect(length.frames_for_seconds(h3, 10.0, 24, near) == 243, "10 s on H3 is 243 frames")
+  expect(length.frames_for_seconds(h3, 0.1, 24, near) == 22, "too short rounds up to the shortest H3 clip")
+  expect(length.frames_for_seconds(h3, 5.0, 24, length.mode_down()) == 107, "5 s rounded down on H3")
+  expect(length.frames_for_seconds(h3, 5.0, 24, length.mode_up()) == 124, "5 s rounded up on H3")
+  expect(length.frames_from_seconds(0.0, 24) == 0, "0 s is 0 frames")
+  expect(length.frames_from_seconds(0.0 - 1.0, 24) == 0, "negative seconds are 0 frames")
+  expect(length.frames_from_seconds(5.0, 0) == 0, "no fps is 0 frames")
+
+  // Frames back to seconds, and the round trip is stable on every grid.
+  expect(length.seconds_from_frames(124, 24) > 5.166 and length.seconds_from_frames(124, 24) < 5.167, "124 frames")
+  expect(str.view(length.seconds_text(124, 24)) == "5.17", "124 frames shows 5.17 s")
+  expect(str.view(length.seconds_text(120, 24)) == "5.00", "120 frames shows 5.00 s")
+  expect(str.view(length.seconds_text(22, 24)) == "0.92", "22 frames shows 0.92 s")
+  var grid: u64 = 0
+  loop {
+    if grid > 3 { break }
+    var n: u64 = 1
+    loop {
+      if n > 40 { break }
+      let frames: u64 = length.frames_for(grid, n)
+      let seconds: f64 = length.seconds_from_frames(frames, 24)
+      expect(length.frames_for_seconds(grid, seconds, 24, near) == frames, "seconds of a grid length map back to it")
+      expect(length.snap_frames(grid, frames, near) == frames, "a grid length stays put")
+      n = n + 1
+    }
+    grid = grid + 1
+  }
+
+  // The audio chopper uses the same grid arithmetic.
+  expect(chop.step(chop.grid_h3()) == length.step(h3) and chop.base(chop.grid_h3()) == length.base(h3), "chopper H3 grid")
+  expect(chop.step(chop.grid_ltx()) == length.step(ltx) and chop.base(chop.grid_ltx()) == length.base(ltx), "chopper LTX grid")
+  expect(chop.snap_frames(h3, 120, near, 0) == length.snap_frames(h3, 120, near), "chopper snaps like the helper")
+  io.write("video length ok\n")
+  0
+}

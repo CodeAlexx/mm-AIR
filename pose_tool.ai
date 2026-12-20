@@ -9,16 +9,18 @@ import std.math as math
 import std.path as path
 import std.text as text
 import "parameters.ai" as parameters
+import "video_length.ai" as length
 
 // photo: the opened photo or video (video true for a video). Video size 832 x 480 is an agent assumption.
+// seconds: the length the user set (0 = whole video); max_frames is that length at fps and is what the job gets.
 pub type State = struct {
   photo: string, video: bool, person: f64, keypoint: f64, max_people: u64, result: string,
-  reference: string, width: u64, height: u64, fps: u64, max_frames: u64
+  reference: string, width: u64, height: u64, fps: u64, max_frames: u64, seconds: f64
 }
 
 pub fn create() -> State effects {alloc} {
   State { photo: string.new(), video: false, person: 0.5, keypoint: 0.5, max_people: 0, result: string.new(),
-    reference: string.new(), width: 832, height: 480, fps: 24, max_frames: 0 }
+    reference: string.new(), width: 832, height: 480, fps: 24, max_frames: 0, seconds: 0.0 }
 }
 
 // start: run the Pose job (a pose video when st.video) with the settings in the state.
@@ -107,8 +109,23 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
     if id == "pose_people" { struct.set(st, count_of(desk.number(event, "value")), field=max_people) }
     if id == "pose_width" { struct.set(st, count_of(desk.number(event, "value")), field=width) }
     if id == "pose_height" { struct.set(st, count_of(desk.number(event, "value")), field=height) }
-    if id == "pose_fps" { struct.set(st, count_of(desk.number(event, "value")), field=fps) }
-    if id == "pose_frames" { struct.set(st, count_of(desk.number(event, "value")), field=max_frames) }
+    // Length: seconds and frames are linked; a new fps keeps the seconds and changes the frames.
+    if id == "pose_fps" {
+      struct.set(st, count_of(desk.number(event, "value")), field=fps)
+      struct.set(st, length.frames_from_seconds(st.seconds, st.fps), field=max_frames)
+      let _ = desk.set_number(session, "pose_frames", "value", cast.float(st.max_frames))
+    }
+    if id == "pose_seconds" {
+      let seconds: f64 = desk.number(event, "value")
+      struct.set(st, length.frames_from_seconds(seconds, st.fps), field=max_frames)
+      struct.set(st, if st.max_frames == 0 { 0.0 } else { seconds }, field=seconds)
+      let _ = desk.set_number(session, "pose_frames", "value", cast.float(st.max_frames))
+    }
+    if id == "pose_frames" {
+      struct.set(st, count_of(desk.number(event, "value")), field=max_frames)
+      struct.set(st, length.seconds_from_frames(st.max_frames, st.fps), field=seconds)
+      let _ = desk.set_number(session, "pose_seconds", "value", st.seconds)
+    }
     return Reply { start: false }
   }
   if kind != "action" { return Reply { start: false } }

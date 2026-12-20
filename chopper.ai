@@ -5,6 +5,7 @@ module app.mm_air.chopper
 import "../AIR/toolkits/desktop/ui.ai" as desk
 import "audio_chop.ai" as chop
 import "audio_chop_io.ai" as chop_io
+import "video_length.ai" as length
 import std.audio as audio
 import std.codec as codec
 import std.files as files
@@ -54,18 +55,9 @@ fn total_frames(st: ref<State>) -> u64 effects {} {
   (samples * st.fps + rate / 2) / rate
 }
 
-// seconds with two decimals from a frame count
-fn seconds_text(frames: u64, fps: u64) -> string effects {alloc} {
-  let hundredths: u64 = (frames * 100 + fps / 2) / fps
-  var out: string = string.from_int(hundredths / 100)
-  string.append(out, ".")
-  let fraction: u64 = hundredths % 100
-  if fraction < 10 { string.append(out, "0") }
-  string.append(out, string.from_int(fraction))
-  out
-}
+fn seconds_text(frames: u64, fps: u64) -> string effects {alloc} { length.seconds_text(frames, fps) }
 
-fn grid_name(grid: u64) -> str effects {} { if grid == 0 { "17k+5" } else { "8k+1" } }
+fn grid_name(grid: u64) -> str effects {} { if grid == 0 { "H3" } else { "LTX" } }
 
 fn fresh_plan(st: ref<State>) -> unit effects {alloc} {
   let cap: u64 = if st.grid == 0 { chop.max_k_for(0, st.fps * chop.h3_audio_seconds()) } else { 0 }
@@ -93,12 +85,12 @@ fn segment_label(st: ref<State>, index: u64) -> string effects {alloc} {
   let start: u64 = chop.segment_start(plan, index)
   var out: string = string.from_int(index + 1)
   string.append(out, " · ")
-  string.append(out, string.from_int(frames))
-  string.append(out, " frames · ")
   string.append(out, str.view(seconds_text(frames, st.fps)))
   string.append(out, " s · from ")
   string.append(out, str.view(seconds_text(start, st.fps)))
-  string.append(out, " s")
+  string.append(out, " s · ")
+  string.append(out, string.from_int(frames))
+  string.append(out, " frames")
   out
 }
 
@@ -155,29 +147,32 @@ fn show_selected(session: ref<desk.Session>, st: ref<State>) -> unit effects {al
   let _ = desk.set_number(session, "chop_frames_adjustment", "lower", cast.float(lower))
   let _ = desk.set_number(session, "chop_frames_adjustment", "step-increment", cast.float(chop.step(st.grid)))
   let _ = desk.set_number(session, "chop_frames", "value", cast.float(frames))
+  // Seconds and frames are linked: each step of either is one clip size of the chosen model.
+  let _ = desk.set_number(session, "chop_seconds_adjustment", "lower", length.seconds_from_frames(lower, st.fps))
+  let _ = desk.set_number(session, "chop_seconds_adjustment", "step-increment",
+    length.seconds_from_frames(chop.step(st.grid), st.fps))
+  let _ = desk.set_number(session, "chop_seconds", "value", length.seconds_from_frames(frames, st.fps))
   var info: string = text.concat("Segment ", str.view(string.from_int(st.selected + 1)))
   string.append(info, " of ")
   string.append(info, string.from_int(chop.count(plan)))
-  string.append(info, " · frames ")
-  string.append(info, string.from_int(start))
-  string.append(info, "–")
-  string.append(info, string.from_int(start + frames))
-  string.append(info, " · ")
-  string.append(info, string.from_int(frames))
-  string.append(info, " frames = ")
-  string.append(info, grid_name(st.grid))
   string.append(info, " · ")
   string.append(info, str.view(seconds_text(frames, st.fps)))
+  string.append(info, " s, from ")
+  string.append(info, str.view(seconds_text(start, st.fps)))
+  string.append(info, " s to ")
+  string.append(info, str.view(seconds_text(start + frames, st.fps)))
   string.append(info, " s · ")
-  string.append(info, string.from_int(chop.segment_sample_end(plan, st.selected, 32000) -
-    chop.segment_sample_start(plan, st.selected, 32000)))
-  string.append(info, " samples at 32 kHz")
+  string.append(info, string.from_int(frames))
+  string.append(info, " frames")
   let other: u64 = if st.grid == 0 { chop.grid_ltx() } else { chop.grid_h3() }
+  let other_frames: u64 = chop.snap_frames(other, frames, chop.mode_nearest(), 0)
   string.append(info, "\nNearest ")
   string.append(info, grid_name(other))
   string.append(info, " clip at this length: ")
-  string.append(info, string.from_int(chop.snap_frames(other, frames, chop.mode_nearest(), 0)))
-  string.append(info, " frames")
+  string.append(info, str.view(seconds_text(other_frames, st.fps)))
+  string.append(info, " s (")
+  string.append(info, string.from_int(other_frames))
+  string.append(info, " frames)")
   let _ = desk.set_text(session, "chop_info", str.view(info))
   ()
 }
@@ -211,10 +206,8 @@ fn load_track(session: ref<desk.Session>, st: ref<State>, source: str)
       apply_split(st)
       var message: string = text.concat("Loaded ", path.basename(source))
       string.append(message, " · ")
-      string.append(message, string.from_int(total_frames(st)))
-      string.append(message, " frames at ")
-      string.append(message, string.from_int(st.fps))
-      string.append(message, " fps · drag from a cut line to move it")
+      string.append(message, str.view(seconds_text(total_frames(st), st.fps)))
+      string.append(message, " s · drag from a cut line to move it")
       say(session, str.view(message))
       let _ = desk.set_text(session, "chop_source", path.basename(source))
       refresh(session, st)
@@ -241,7 +234,7 @@ fn use_selected(session: ref<desk.Session>, st: ref<State>, root: str)
     return nothing()
   }
   if st.grid != 0 {
-    say(session, "Generate takes H3 clips: switch the grid to 17k+5 to use a segment there")
+    say(session, "Generate takes H3 clips: switch the clip size to H3 to use a segment there")
     return nothing()
   }
   let file: string = selected_file(st, root)
@@ -377,15 +370,16 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
     if id == "chop_split_amount" { struct.set(st, desk.number(event, "value"), field=amount) }
     if id == "chop_split_unit" { struct.set(st, cast.sat(desk.number(event, "value")), field=unit) }
     if id == "chop_stretch" { struct.set(st, desk.boolean(event, "value"), field=stretch) }
-    if id == "chop_frames" and st.loaded and chop.count(struct.borrow(st, field=plan)) != 0 {
-      let typed: u64 = cast.sat(math.round(desk.number(event, "value")))
+    if (id == "chop_frames" or id == "chop_seconds") and st.loaded and chop.count(struct.borrow(st, field=plan)) != 0 {
+      let typed: u64 = if id == "chop_seconds" { length.frames_from_seconds(desk.number(event, "value"), st.fps) }
+        else { cast.sat(math.round(desk.number(event, "value"))) }
       if typed != chop.segment_frames(struct.borrow(st, field=plan), st.selected) {
         let total: u64 = total_frames(st)
         let at: u64 = st.selected
         let mode: u64 = st.mode
         edit_result(session, st, chop.set_segment_frames(struct.borrow(st, field=plan), at, typed, total, mode),
           "Segment length set; later cuts moved")
-      }
+      } else { show_selected(session, st) }
     }
     return nothing()
   }
@@ -396,7 +390,7 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
   } else if id == "chop_split_go" {
     if not st.loaded { say(session, "Open a soundtrack first") } else {
       apply_split(st)
-      say(session, "Split on the frame grid")
+      say(session, "Split into lengths the model can make")
       refresh(session, st)
     }
   } else if id == "chop_shorter" or id == "chop_longer" {

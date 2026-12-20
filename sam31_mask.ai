@@ -8,6 +8,7 @@ import ".air/deps/sam3/mask.ai" as auto_mask
 import ".air/deps/sam3/tracks.ai" as sam_tracks
 import ".air/deps/sam31/video.ai" as sam31
 import "pick.ai" as pick
+import "video_length.ai" as video_length
 import std.files as files
 import std.media as media
 import std.path as path
@@ -179,7 +180,7 @@ fn fallback(job:Job own)->auto_mask.Outcome
   var outcome=auto_mask.run(old)
   if outcome.succeeded{
     struct.set(outcome,text.concat("SAM 3 mask ready · ",text.concat(
-      str.view(string.from_int(owned.frames))," frames")),field=message)}
+      str.view(video_length.seconds_text(owned.frames,24))," s of video")),field=message)}
   outcome
 }
 
@@ -347,8 +348,8 @@ pub fn run_prompts_pick(job:Job own,fallbacks:array<string> own,person:ref<pick.
   auto_mask.Outcome{succeeded:true,
     mask_path:string.copy(struct.borrow(owned,field=preview_output)),
     message:text.concat("SAM 3.1 mask ready · ",text.concat(
-      str.view(string.from_int(owned.frames)),text.concat(" frames · ",
+      str.view(video_length.seconds_text(owned.frames,24)),text.concat(" s of video · ",
       text.concat(str.view(matched),
-      text.concat(str.view(string.from_int(seconds))," s"))))),
+      text.concat("took ",text.concat(str.view(string.from_int(seconds))," s")))))),
     width:width,height:height,frames:owned.frames}
 }

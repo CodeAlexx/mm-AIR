@@ -38,6 +38,7 @@ import "face_fix.ai" as face_fix
 import "people.ai" as people
 import "pick.ai" as pick
 import "chopper.ai" as chopper
+import "video_length.ai" as video_length
 import "pose_tool.ai" as pose_tool
 import "outpaint.ai" as outpaint
 import "outpaint_runtime.ai" as outpaint_runtime
@@ -4437,7 +4438,7 @@ pub fn main(args: view<str>) -> i32
                     reference_actions(session, true, "", array.len(audio_references))
                     select_mode(session,"generate")
                     let _ = desk.set_text(session,"status",text.concat("Audio chopper: segment of ",
-                      text.concat(str.view(string.from_int(reply.frames))," frames set as the Ref2VA audio and the duration")))
+                      text.concat(str.view(video_length.seconds_text(reply.frames,24))," s set as the Ref2VA audio and the duration")))
                   },
                   err(message) => { let _ = desk.set_text(session,"chop_status",message) },
                 }
@@ -5978,10 +5979,28 @@ pub fn main(args: view<str>) -> i32
             if id=="edit_v2v_short" or id=="gen_v2v_short"{v2v_short_last=desk.boolean(event,"value")}
             if id=="edit_v2v_color" or id=="gen_v2v_color"{v2v_color_match=desk.boolean(event,"value")}
             if id=="edit_swap_facefix"{vs_face_fix=cast.sat(desk.number(event,"value"))}
+            // Repair window and overlap: seconds and frames are linked; frames go to the repair plan.
             if id=="edit_repair_window"{edit_repair_window=cast.sat(
-              desk.number(event,"value"))}
+              desk.number(event,"value"))
+              let _=desk.set_number(session,"edit_repair_window_seconds","value",
+                video_length.seconds_from_frames(edit_repair_window,24))}
             if id=="edit_repair_overlap"{edit_repair_overlap=cast.sat(
-              desk.number(event,"value"))}
+              desk.number(event,"value"))
+              let _=desk.set_number(session,"edit_repair_overlap_seconds","value",
+                video_length.seconds_from_frames(edit_repair_overlap,24))}
+            if id=="edit_repair_window_seconds"{
+              edit_repair_window=video_length.frames_for_seconds(video_length.grid_h3(),
+                desk.number(event,"value"),24,video_length.mode_nearest())
+              let _=desk.set_number(session,"edit_repair_window","value",cast.float(edit_repair_window))
+              let _=desk.set_number(session,"edit_repair_window_seconds","value",
+                video_length.seconds_from_frames(edit_repair_window,24))}
+            if id=="edit_repair_overlap_seconds"{
+              let typed:u64=video_length.frames_from_seconds(desk.number(event,"value"),24)
+              edit_repair_overlap=if typed==0{0}else{video_length.snap_frames(video_length.grid_h3(),
+                typed,video_length.mode_nearest())}
+              let _=desk.set_number(session,"edit_repair_overlap","value",cast.float(edit_repair_overlap))
+              let _=desk.set_number(session,"edit_repair_overlap_seconds","value",
+                video_length.seconds_from_frames(edit_repair_overlap,24))}
             if id=="edit_timing_mode"{edit_timing_mode=cast.sat(
               desk.number(event,"value"))}
             if id=="edit_timing_block_lo"{edit_timing_block_lo=cast.sat(
@@ -6133,8 +6152,8 @@ pub fn main(args: view<str>) -> i32
               let _ = desk.set_bool(session,"gen_swap_open_prompt","sensitive",false)
               let _ = desk.set_text(session,"gen_swap_status",
                 if swap_style == 0 {"Add a source video and character picture(s), then Build Prompt."}
-                else if swap_style >= 3 {"Guide-video edit adapter: add the source video (pictures are optional: the edited first frame, or the style picture). Write one sentence in the prompt; Build Prompt inserts the adapter's trigger word. 17n + 5 frames."}
-                else {"Guide-video adapter: add the source video and the picture(s) of the person; Build Prompt describes the first picture and fills the adapter's template. 17n + 5 frames (about 5 s is 124)."})
+                else if swap_style >= 3 {"Guide-video edit adapter: add the source video (pictures are optional: the edited first frame, or the style picture). Write one sentence in the prompt; Build Prompt inserts the adapter's trigger word."}
+                else {"Guide-video adapter: add the source video and the picture(s) of the person; Build Prompt describes the first picture and fills the adapter's template."})
             }
             if id == "gen_swap_target" {
               swap_target_mode = cast.sat(desk.number(event,"value"))

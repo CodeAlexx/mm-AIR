@@ -3,16 +3,18 @@
 // A Plan is the ordered list of segment sizes (k values) from frame 0 of the soundtrack; the cuts are the running sums.
 module app.mm_air.audio_chop
 import std.math as math
+import "video_length.ai" as length
 
-pub fn grid_h3() -> u64 effects {} { 0 }
-pub fn grid_ltx() -> u64 effects {} { 1 }
-pub fn mode_nearest() -> u64 effects {} { 0 }
-pub fn mode_down() -> u64 effects {} { 1 }
-pub fn mode_up() -> u64 effects {} { 2 }
+// The grid arithmetic is video_length.ai (shared with every screen that shows a length in seconds).
+pub fn grid_h3() -> u64 effects {} { length.grid_h3() }
+pub fn grid_ltx() -> u64 effects {} { length.grid_ltx() }
+pub fn mode_nearest() -> u64 effects {} { length.mode_nearest() }
+pub fn mode_down() -> u64 effects {} { length.mode_down() }
+pub fn mode_up() -> u64 effects {} { length.mode_up() }
 
 // Frames per grid step and the frame count at k=0.
-pub fn step(grid: u64) -> u64 effects {} { if grid == 0 { 17 } else { 8 } }
-pub fn base(grid: u64) -> u64 effects {} { if grid == 0 { 5 } else { 1 } }
+pub fn step(grid: u64) -> u64 effects {} { length.step(grid) }
+pub fn base(grid: u64) -> u64 effects {} { length.base(grid) }
 pub fn frames_for(grid: u64, k: u64) -> u64 effects {} { base(grid) + step(grid) * k }
 // k=0 (5 frames, or 1 frame for LTX) is too short to carry a clip: the shortest segment is k=1 (22 frames for H3).
 pub fn min_frames(grid: u64) -> u64 effects {} { frames_for(grid, 1) }
@@ -27,21 +29,11 @@ pub fn max_k_for(grid: u64, cap_frames: u64) -> u64 effects {} {
 }
 
 // Frames in `seconds` at `fps`, rounded to the nearest frame (0 for non-finite or negative input).
-pub fn frames_from_seconds(seconds: f64, fps: u64) -> u64 effects {} {
-  if not math.is_finite(seconds) or seconds <= 0.0 { return 0 }
-  cast.sat(math.round(seconds * cast.float(fps)))
-}
+pub fn frames_from_seconds(seconds: f64, fps: u64) -> u64 effects {} { length.frames_from_seconds(seconds, fps) }
 
 // The grid step count for a frame count. Fewer frames than the minimum rounds up to k=1; k is capped at max_k.
 pub fn k_from_frames(grid: u64, frames: u64, mode: u64, max_k: u64) -> u64 effects {} {
-  let b: u64 = base(grid)
-  let s: u64 = step(grid)
-  var k: u64 = 0
-  if frames > b {
-    let d: u64 = frames - b
-    k = if mode == 1 { d / s } else if mode == 2 { (d + s - 1) / s } else { (2 * d + s) / (2 * s) }
-  }
-  if k < 1 { k = 1 }
+  var k: u64 = length.n_for_frames(grid, frames, mode)
   if max_k >= 1 and k > max_k { k = max_k }
   k
 }

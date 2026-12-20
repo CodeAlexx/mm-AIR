@@ -868,7 +868,7 @@ pub fn validate_pose_video(width:u64,height:u64,fps:u64,max_frames:u64)->result<
     return result.err("Width and height must be even, from 64 to 4096")
   }
   if fps < 1 or fps > 120 { return result.err("FPS must be from 1 to 120") }
-  if max_frames > 100000 { return result.err("Max frames must be from 0 (whole video) to 100000") }
+  if max_frames > 100000 { return result.err("The length must be from 0 (whole video) to 100000 frames") }
   result.ok(())
 }
 
