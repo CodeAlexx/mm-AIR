@@ -1296,7 +1296,9 @@ keypoint .json) or, with *The picture is: Photo of a person*, a photo: native AI
 DWPose finds the people (Person threshold 0.5, Keypoint threshold 0.5, Max people
 0 = all) and draws the pose picture at the Krea size beside the output
 (`NAME.pose.png`). The **Pose** screen makes that pose picture from a photo at the
-photo's own size and adds it to the library. DWPose reads `yolox_l.onnx` and
+photo's own size and adds it to the library. Given a video instead, it makes a pose
+guide video (MP4, Width x Height at FPS, the first Max frames or the whole video),
+optionally fitted to the person in a reference picture, and adds it to the library. DWPose reads `yolox_l.onnx` and
 `dw-ll_ucoco_384.onnx` from `MM_AIR_DWPOSE_DIR` (default `~/models/dwpose`).
 
 The app also accepts optional `UI CSS AIR-UI` positional overrides for focused

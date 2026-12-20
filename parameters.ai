@@ -855,6 +855,23 @@ pub fn validate_pose_detection(person:f64,keypoint:f64,max_people:u64)->result<u
   result.ok(())
 }
 
+// A video for the Pose tool (any FFmpeg reads; these endings are offered).
+pub fn is_video_file(file:str)->bool effects {alloc} {
+  let lowered = text.lower_ascii(file)
+  text.ends_with(lowered,".mp4") or text.ends_with(lowered,".mov") or text.ends_with(lowered,".webm") or
+    text.ends_with(lowered,".mkv") or text.ends_with(lowered,".avi") or text.ends_with(lowered,".m4v")
+}
+
+// Pose video settings. Agent assumption: an even size from 64 to 4096 (H.264 4:2:0 needs even sides) and 1 to 120 fps.
+pub fn validate_pose_video(width:u64,height:u64,fps:u64,max_frames:u64)->result<unit,string> effects {alloc} {
+  if width < 64 or width > 4096 or height < 64 or height > 4096 or width % 2 != 0 or height % 2 != 0 {
+    return result.err("Width and height must be even, from 64 to 4096")
+  }
+  if fps < 1 or fps > 120 { return result.err("FPS must be from 1 to 120") }
+  if max_frames > 100000 { return result.err("Max frames must be from 0 (whole video) to 100000") }
+  result.ok(())
+}
+
 // A photo of a person: a PNG, JPEG or WebP picture.
 pub fn is_photo_file(file:str)->bool effects {alloc} {
   let lowered = text.lower_ascii(file)

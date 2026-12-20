@@ -1,5 +1,6 @@
-// Pose: a photo of a person in, the Krea 2 pose picture out (native AIR DWPose, generate.run_pose), saved to the
-// library like the other results. Also shows Generate's Krea 2 pose controls (gen_krea_pose_*).
+// Pose: a photo of a person in, the Krea 2 pose picture out (native AIR DWPose, generate.run_pose), or a video in,
+// the pose guide video out (generate.run_pose_video, optionally fitted to a reference picture); both are saved to
+// the library like the other results. Photo settings show with a photo, video settings with a video. Also shows Generate's Krea 2 pose controls (gen_krea_pose_*).
 module app.mm_air.pose_tool
 
 import "../AIR/toolkits/desktop/ui.ai" as desk
@@ -9,15 +10,18 @@ import std.path as path
 import std.text as text
 import "parameters.ai" as parameters
 
+// photo: the opened photo or video (video true for a video). Video size 832 x 480 is an agent assumption.
 pub type State = struct {
-  photo: string, person: f64, keypoint: f64, max_people: u64, result: string
+  photo: string, video: bool, person: f64, keypoint: f64, max_people: u64, result: string,
+  reference: string, width: u64, height: u64, fps: u64, max_frames: u64
 }
 
 pub fn create() -> State effects {alloc} {
-  State { photo: string.new(), person: 0.5, keypoint: 0.5, max_people: 0, result: string.new() }
+  State { photo: string.new(), video: false, person: 0.5, keypoint: 0.5, max_people: 0, result: string.new(),
+    reference: string.new(), width: 832, height: 480, fps: 24, max_frames: 0 }
 }
 
-// start: run the Pose job for `photo` with the settings in the state.
+// start: run the Pose job (a pose video when st.video) with the settings in the state.
 pub type Reply = struct { start: bool }
 
 pub fn owns(id: str) -> bool effects {} { str.starts_with(id, "pose_") }
@@ -33,17 +37,38 @@ fn count_of(value: f64) -> u64 effects {} {
 
 fn show_photo(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,net,time} {
   let chosen: bool = str.len(str.view(st.photo)) != 0
-  let _ = desk.set_text(session, "pose_source", if chosen { path.basename(str.view(st.photo)) } else { string.copy("No photo") })
-  let _ = desk.picture(session, "pose_photo_picture", str.view(st.photo))
+  let video: bool = st.video
+  let _ = desk.set_text(session, "pose_source", if chosen { path.basename(str.view(st.photo)) } else { string.copy("No photo or video") })
+  let still: string = if video { string.new() } else { string.copy(str.view(st.photo)) }
+  let moving: string = if video { string.copy(str.view(st.photo)) } else { string.new() }
+  let _ = desk.picture(session, "pose_photo_picture", str.view(still))
+  let _ = desk.set_bool(session, "pose_source_video", "visible", video)
+  let _ = desk.play(session, "pose_source_video", str.view(moving))
   let _ = desk.set_bool(session, "pose_photo_empty", "visible", not chosen)
   let _ = desk.set_bool(session, "pose_make", "sensitive", chosen)
+  // Photo settings with a photo (or nothing open), video settings and the reference picture with a video.
+  let _ = desk.set_bool(session, "pose_photo_settings", "visible", not video)
+  let _ = desk.set_bool(session, "pose_video_settings", "visible", video)
+  let _ = desk.set_bool(session, "pose_reference_row", "visible", video)
   ()
 }
 
-/// The finished pose picture (empty clears it).
+fn show_reference(session: ref<desk.Session>, st: ref<State>) -> unit effects {alloc,net,time} {
+  let chosen: bool = str.len(str.view(st.reference)) != 0
+  let _ = desk.set_text(session, "pose_reference_name", if chosen { path.basename(str.view(st.reference)) } else { string.copy("None") })
+  let _ = desk.set_bool(session, "pose_reference_clear", "sensitive", chosen)
+  ()
+}
+
+/// The finished pose picture or pose video (empty clears it).
 pub fn show_result(session: ref<desk.Session>, st: ref<State>, file: str) -> unit effects {alloc,net,time} {
   let _ = ref.swap(struct.borrow(st, field=result), string.copy(file))
-  let _ = desk.picture(session, "pose_result_picture", file)
+  let video: bool = parameters.is_video_file(file)
+  let still: string = if video { string.new() } else { string.copy(file) }
+  let moving: string = if video { string.copy(file) } else { string.new() }
+  let _ = desk.picture(session, "pose_result_picture", str.view(still))
+  let _ = desk.set_bool(session, "pose_result_video", "visible", video)
+  let _ = desk.play(session, "pose_result_video", str.view(moving))
   let _ = desk.set_bool(session, "pose_result_empty", "visible", str.len(file) == 0)
   ()
 }
@@ -53,11 +78,22 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
   if kind == "dialog" {
     if desk.boolean(event, "cancelled") { return Reply { start: false } }
     let chosen: string = desk.field(event, "value")
-    if id == "pose_open" and str.len(str.view(chosen)) != 0 {
+    if id == "pose_reference_choose" and str.len(str.view(chosen)) != 0 {
       if not parameters.is_photo_file(str.view(chosen)) {
-        say(session, "Choose a .png, .jpg or .webp photo")
+        say(session, "Choose a .png, .jpg or .webp picture")
         return Reply { start: false }
       }
+      let _ = ref.swap(struct.borrow(st, field=reference), string.copy(str.view(chosen)))
+      show_reference(session, st)
+      return Reply { start: false }
+    }
+    if id == "pose_open" and str.len(str.view(chosen)) != 0 {
+      let video: bool = parameters.is_video_file(str.view(chosen))
+      if not video and not parameters.is_photo_file(str.view(chosen)) {
+        say(session, "Choose a photo (.png, .jpg, .webp) or a video (.mp4, .mov, .webm, .mkv)")
+        return Reply { start: false }
+      }
+      struct.set(st, video, field=video)
       let _ = ref.swap(struct.borrow(st, field=photo), string.copy(str.view(chosen)))
       show_photo(session, st)
       show_result(session, st, "")
@@ -69,18 +105,40 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
     if id == "pose_person" { struct.set(st, desk.number(event, "value"), field=person) }
     if id == "pose_keypoint" { struct.set(st, desk.number(event, "value"), field=keypoint) }
     if id == "pose_people" { struct.set(st, count_of(desk.number(event, "value")), field=max_people) }
+    if id == "pose_width" { struct.set(st, count_of(desk.number(event, "value")), field=width) }
+    if id == "pose_height" { struct.set(st, count_of(desk.number(event, "value")), field=height) }
+    if id == "pose_fps" { struct.set(st, count_of(desk.number(event, "value")), field=fps) }
+    if id == "pose_frames" { struct.set(st, count_of(desk.number(event, "value")), field=max_frames) }
     return Reply { start: false }
   }
   if kind != "action" { return Reply { start: false } }
   if id == "pose_open" {
     let folder: string = if str.len(str.view(st.photo)) != 0 { path.dirname(str.view(st.photo)) } else { string.new() }
-    let _ = desk.dialog(session, "pose_open", "open", "Open a photo of a person", "", str.view(folder))
+    let _ = desk.dialog(session, "pose_open", "open", "Open a photo or video of a person", "", str.view(folder))
+    return Reply { start: false }
+  }
+  if id == "pose_reference_choose" {
+    let folder: string = if str.len(str.view(st.reference)) != 0 { path.dirname(str.view(st.reference)) } else { string.new() }
+    let _ = desk.dialog(session, "pose_reference_choose", "open", "Choose a reference picture", "", str.view(folder))
+    return Reply { start: false }
+  }
+  if id == "pose_reference_clear" {
+    let _ = ref.swap(struct.borrow(st, field=reference), string.new())
+    show_reference(session, st)
     return Reply { start: false }
   }
   if id == "pose_make" {
     if str.len(str.view(st.photo)) == 0 {
-      say(session, "Open a photo of a person first")
+      say(session, "Open a photo or video of a person first")
       return Reply { start: false }
+    }
+    if st.video {
+      match parameters.validate_pose_video(st.width, st.height, st.fps, st.max_frames) {
+        ok(_) => {},
+        err(message) => { say(session, str.view(message))
+          return Reply { start: false } },
+      }
+      return Reply { start: true }
     }
     match parameters.validate_pose_detection(st.person, st.keypoint, st.max_people) {
       ok(_) => {},

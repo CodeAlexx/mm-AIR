@@ -254,6 +254,14 @@ fn krea_pose_photo() -> bool effects {alloc} {
   struct.set(photo,1001,field=max_people)
   match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
   match parameters.validate_pose_detection(0.0,1.0,1000) { ok(_) => {},err(_) => { return false }, }
+  // Pose video settings: even sizes 64..4096, 1..120 fps, max frames 0 (whole video) .. 100000.
+  if not parameters.is_video_file("/tmp/clip.MP4") or parameters.is_video_file("/tmp/clip.png") { return false }
+  match parameters.validate_pose_video(832,480,24,0) { ok(_) => {},err(_) => { return false }, }
+  match parameters.validate_pose_video(833,480,24,0) { ok(_) => { return false },err(_) => {}, }
+  match parameters.validate_pose_video(832,32,24,0) { ok(_) => { return false },err(_) => {}, }
+  match parameters.validate_pose_video(832,480,0,0) { ok(_) => { return false },err(_) => {}, }
+  match parameters.validate_pose_video(832,480,121,0) { ok(_) => { return false },err(_) => {}, }
+  match parameters.validate_pose_video(832,480,24,100001) { ok(_) => { return false },err(_) => {}, }
   let unknown: str = "{\"schema\":\"mm-air.krea2.parameters\",\"version\":1,\"model\":\"krea2-turbo\",\"prompt\":\"d\",\"seed\":1,\"width\":1024,\"height\":1024,\"steps\":8,\"precision\":\"bf16\",\"output\":\"/tmp/k.png\",\"pose\":\"/tmp/p.png\",\"pose_input\":\"sketch\"}"
   match parameters.decode_krea(unknown) { ok(_) => { return false },err(_) => {}, }
   true

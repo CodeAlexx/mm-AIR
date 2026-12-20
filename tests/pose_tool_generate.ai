@@ -1,10 +1,33 @@
 module app.mm_air.tests.pose_tool_generate
 import "../generate.ai" as generation
+import "../parameters.ai" as parameters
 import std.text as text
 
-// One real Pose tool run through the application's own job (generation.run_pose) with the deployment's runtime
-// configuration: PHOTO OUTPUT.png [PERSON KEYPOINT PEOPLE] (defaults 0.5 0.5 0).
-pub fn main(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,time} {
+// One real Pose tool run through the application's own jobs with the deployment's runtime configuration:
+//   PHOTO OUTPUT.png [PERSON KEYPOINT PEOPLE]               (generation.run_pose; defaults 0.5 0.5 0)
+//   VIDEO OUTPUT.mp4 WIDTH HEIGHT FPS [REFERENCE] [MAX_FRAMES] (generation.run_pose_video; "" = no reference)
+fn video(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,time} {
+  if view.len(args)<6 or view.len(args)>8 {
+    io.ewrite("usage: pose-tool-generate VIDEO OUTPUT.mp4 WIDTH HEIGHT FPS [REFERENCE] [MAX_FRAMES]\n")
+    return 1
+  }
+  let width=match text.parse_u64(view.get(args,3)){some(value)=>value,none=>{return 2},}
+  let height=match text.parse_u64(view.get(args,4)){some(value)=>value,none=>{return 2},}
+  let fps=match text.parse_u64(view.get(args,5)){some(value)=>value,none=>{return 2},}
+  let reference=if view.len(args)>6{string.copy(view.get(args,6))}else{string.new()}
+  let frames=if view.len(args)>7{match text.parse_u64(view.get(args,7)){some(value)=>value,none=>{return 2},}}else{0}
+  match parameters.validate_pose_video(width,height,fps,frames){ok(_)=>{},err(message)=>{io.ewrite(message)
+    return 2},}
+  var work=generation.PoseVideoJob{video:string.copy(view.get(args,1)),reference:reference,
+    output:string.copy(view.get(args,2)),width:width,height:height,fps:fps,max_frames:frames}
+  var outcome=generation.run_pose_video(work)
+  io.write(text.concat("MM-Air Pose: ",outcome.message))
+  io.write("\n")
+  if outcome.succeeded{0}else{3}
+}
+
+pub fn main(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,time} {
+  if view.len(args)>1 and parameters.is_video_file(view.get(args,1)){ return video(args) }
   if view.len(args)!=3 and view.len(args)!=6 {
     io.ewrite("usage: pose-tool-generate PHOTO OUTPUT.png [PERSON KEYPOINT PEOPLE]\n")
     return 1

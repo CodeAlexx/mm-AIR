@@ -54,6 +54,7 @@ import std.inference.krea2.attention as krea_attention
 import std.inference.krea2.lora as krea_lora
 import std.inference.krea2.pose_control as krea_pose
 import ".air/deps/dwpose/pose_photo.ai" as pose_photo
+import ".air/deps/dwpose/pose_video.ai" as pose_video
 import std.inference.krea2.sampler as krea_sampler
 import ".air/deps/qwenimage21/session.ai" as qwen_image_session
 import ".air/deps/qwenimage21/generate.ai" as qwen_image_generate
@@ -1669,6 +1670,42 @@ pub fn run_pose(job:PoseJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.
       str.view(text.concat(str.view(string.from_int(people)),if people==1{" person"}else{" people"})))),
       (time.monotonic_ns()-started)/1000000,0),
     err(message)=>outcome(false,str.view(output),str.view(message)),
+  }
+}
+
+// The Pose tool with a video: the pose guide video (models/dwpose/pose_video.ai) at WIDTH x HEIGHT and FPS, the
+// first max_frames frames (0 = all), optionally fitted to the person in a reference picture.
+pub type PoseVideoJob=struct {video:string,reference:string,output:string,width:u64,height:u64,fps:u64,max_frames:u64}
+
+// The library's words for a reference it cannot fit, in plain words.
+fn pose_video_problem(message:str)->string effects {alloc} {
+  if text.contains(message,"no sure shoulders and hips") {
+    return string.copy("The video and the reference picture both need a person with clearly visible shoulders and hips")
+  }
+  if str.starts_with(message,"reference picture: ") {
+    return text.concat("Reference picture: ",str.slice(message,19,str.len(message)))
+  }
+  string.copy(message)
+}
+
+pub fn run_pose_video(job:PoseVideoJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io.write,process,time} {
+  var owned=job
+  let output=string.copy(struct.borrow(owned,field=output))
+  let started=time.monotonic_ns()
+  let directory=match dwpose_directory(){ok(value)=>value,err(message)=>{return outcome(false,str.view(output),str.view(message))},}
+  var settings:pose_video.Settings=pose_video.defaults(owned.width,owned.height)
+  settings.fps=owned.fps
+  settings.max_frames=owned.max_frames
+  // Frames are made and removed in OUTPUT.frames, as the AIR pose video tool does.
+  let work=text.concat(str.view(output),".frames")
+  let done=pose_video.pose_video(str.view(directory),struct.borrow(owned,field=video),struct.borrow(owned,field=reference),
+    settings,str.view(output),"",str.view(work))
+  let _=files.remove(str.view(work))
+  match done{
+    ok(summary)=>outcome_metrics(true,str.view(output),str.view(text.concat("Pose video saved · ",
+      str.view(text.concat(str.view(string.from_int(summary.frames))," frames")))),(time.monotonic_ns()-started)/1000000,0),
+    err(message)=>{let _=files.remove(str.view(output))
+      outcome(false,str.view(output),str.view(pose_video_problem(str.view(message))))},
   }
 }
 

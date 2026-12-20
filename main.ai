@@ -3675,8 +3675,11 @@ pub fn main(args: view<str>) -> i32
                 let _ = desk.set_bool(session, "pose_make", "sensitive", true)
                 pose_tool.say(session, struct.borrow(made, field=message))
                 if made.succeeded {
-                  // A pose picture of an adult photo is adult too.
+                  // A pose picture or video of an adult photo, video or reference is adult too.
                   var pose_from:array<string> = [string.copy(str.view(struct.borrow(pose_state, field=photo)))]
+                  if pose_state.video and str.len(str.view(struct.borrow(pose_state, field=reference))) != 0 {
+                    array.push(pose_from,string.copy(str.view(struct.borrow(pose_state, field=reference))))
+                  }
                   safe_mode.inherit(safe,struct.borrow(made, field=output),pose_from)
                   match library.prep_output(struct.borrow(made, field=output), "") {
                     ok(item) => {
@@ -4456,17 +4459,24 @@ pub fn main(args: view<str>) -> i32
                 pose_tool.say(session,"Wait until the current generation has finished")
                 continue
               }
-              match library.unused_output(str.view(output_directory),"pose",".png") {
+              match library.unused_output(str.view(output_directory),"pose",if pose_state.video{".mp4"}else{".png"}) {
                 ok(output) => {
                   free_kept_krea(str.view(krea_release_path),str.view(krea_worker_address),0)
                   prompt_worker_folder = free_kept_qwen(str.view(prompt_worker_folder))
-                  var work = generation.PoseJob {photo:string.copy(str.view(struct.borrow(pose_state,field=photo))),
-                    output:output,person_threshold:pose_state.person,keypoint_threshold:pose_state.keypoint,
-                    max_people:pose_state.max_people}
-                  array.push(pose_jobs,task.spawn(work,fn=generation.run_pose))
+                  if pose_state.video {
+                    var work = generation.PoseVideoJob {video:string.copy(str.view(struct.borrow(pose_state,field=photo))),
+                      reference:string.copy(str.view(struct.borrow(pose_state,field=reference))),output:output,
+                      width:pose_state.width,height:pose_state.height,fps:pose_state.fps,max_frames:pose_state.max_frames}
+                    array.push(pose_jobs,task.spawn(work,fn=generation.run_pose_video))
+                  } else {
+                    var work = generation.PoseJob {photo:string.copy(str.view(struct.borrow(pose_state,field=photo))),
+                      output:output,person_threshold:pose_state.person,keypoint_threshold:pose_state.keypoint,
+                      max_people:pose_state.max_people}
+                    array.push(pose_jobs,task.spawn(work,fn=generation.run_pose))
+                  }
                   let _ = desk.set_bool(session,"pose_make","sensitive",false)
                   pose_tool.show_result(session,pose_state,"")
-                  pose_tool.say(session,"Finding the pose in the photo")
+                  pose_tool.say(session,if pose_state.video{"Finding the pose in every frame"}else{"Finding the pose in the photo"})
                 },
                 err(message) => { pose_tool.say(session,str.view(message)) },
               }
