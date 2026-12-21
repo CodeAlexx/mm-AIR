@@ -19,7 +19,8 @@ fn video(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu,io
   match parameters.validate_pose_video(width,height,fps,frames){ok(_)=>{},err(message)=>{io.ewrite(message)
     return 2},}
   var work=generation.PoseVideoJob{video:string.copy(view.get(args,1)),reference:reference,
-    output:string.copy(view.get(args,2)),width:width,height:height,fps:fps,max_frames:frames}
+    output:string.copy(view.get(args,2)),width:width,height:height,fps:fps,max_frames:frames,
+    model:parameters.pose_model_of(0),finder:parameters.pose_finder_of(0)}
   var outcome=generation.run_pose_video(work)
   io.write(text.concat("MM-Air Pose: ",outcome.message))
   io.write("\n")
@@ -41,7 +42,8 @@ pub fn main(args:view<str>)->i32 effects {alloc,env,fs.meta,fs.read,fs.write,gpu
     people=match text.parse_u64(view.get(args,5)){some(value)=>value,none=>{return 2},}
   }
   var work=generation.PoseJob{photo:string.copy(view.get(args,1)),output:string.copy(view.get(args,2)),
-    person_threshold:person,keypoint_threshold:keypoint,max_people:people}
+    person_threshold:person,keypoint_threshold:keypoint,max_people:people,
+    model:parameters.pose_model_of(0),finder:parameters.pose_finder_of(0)}
   var outcome=generation.run_pose(work)
   io.write(text.concat("MM-Air Pose: ",outcome.message))
   io.write("\n")
