@@ -841,8 +841,14 @@ pub type KreaRequest = struct {
   prompt:string,seed:i64,width:u64,height:u64,output:string,loras:array<LoraEntry>,
   pose:string = "",pose_scale:f64 = 1.0,
   pose_photo:bool = false,person_threshold:f64 = 0.5,keypoint_threshold:f64 = 0.5,max_people:u64 = 0,
-  pose_model:string = "dwpose",pose_finder:string = "detr"
+  pose_model:string = "dwpose",pose_finder:string = "detr",
+  // "body": the pose-control release (body joints); "full": the full-map pose LoRA (body, hands and face) with the
+  // pose picture as a reference image (control scale = the LoRA strength).
+  pose_map:string = "body"
 }
+
+pub fn pose_map_of(index: u64) -> string effects {alloc} { if index == 1 { string.copy("full") } else { string.copy("body") } }
+pub fn pose_map_index(map: str) -> u64 effects {} { if map == "full" { 1 } else { 0 } }
 
 // The pose models of "Pose model" (Pose tool and Krea pose from a photo), in dropdown order: the model and the person
 // finder. "dwpose" finds people with its own YOLOX; Sapiens2 (models/sapiens2) takes Meta's DETR finder (the
@@ -1187,6 +1193,11 @@ pub fn validate_krea(request: ref<KreaRequest>) -> result<unit,string> effects {
     } else if not text.ends_with(lowered,".png") and not text.ends_with(lowered,".json") {
       return result.err("Pose control takes a .png skeleton raster or a .json keypoint file")
     }
+    let map: str = str.view(struct.borrow(request,field=pose_map))
+    if map != "body" and map != "full" { return result.err(text.concat("Unknown pose LoRA ", map)) }
+    if map == "full" and not request.pose_photo and text.ends_with(lowered,".json") {
+      return result.err("The full-map pose LoRA takes a photo of a person or a full pose picture (.png), not a keypoint file")
+    }
     if not math.is_finite(request.pose_scale) or request.pose_scale <= 0.0 or request.pose_scale > 3.0 {
       return result.err("Pose control scale must be above 0 and at most 3 (1.0 is the default)")
     }
@@ -1217,6 +1228,7 @@ pub fn encode_krea(request: ref<KreaRequest>) -> result<string,string> effects {
   if request.pose != "" {
     codec.field_text(out,"pose",struct.borrow(request,field=pose))
     codec.field_f64(out,"pose_scale",request.pose_scale)
+    codec.field_text(out,"pose_map",struct.borrow(request,field=pose_map))
     if request.pose_photo {
       codec.field_text(out,"pose_input","photo")
       codec.field_f64(out,"person_threshold",request.person_threshold)
@@ -1269,6 +1281,10 @@ pub fn decode_krea(source: str) -> result<KreaRequest,string> effects {alloc} {
       request.pose_scale = match json.get(document,json.root(),"pose_scale") {
         some(node) => match json.as_f64(document,node) { some(value) => value, none => { return result.err("Expected numeric pose_scale") } },
         none => 1.0,
+      }
+      // Older records have no pose LoRA choice: they used the body release.
+      request.pose_map = match json.get(document,json.root(),"pose_map") {
+        some(_) => try string_field(document,"pose_map"), none => string.copy("body"),
       }
       match json.get(document,json.root(),"pose_input") {
         some(_) => {

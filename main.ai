@@ -2451,6 +2451,7 @@ pub fn main(args: view<str>) -> i32
   var krea_pose_keypoint: f64 = 0.5
   var krea_pose_people: u64 = 0
   var krea_pose_model: u64 = 0
+  var krea_pose_map: u64 = 0
   var selected_visual: string = string.new()
   var selected_audio: string = string.new()
   var saved_parameters: string = string.new()
@@ -3444,8 +3445,9 @@ pub fn main(args: view<str>) -> i32
                   krea_pose_people = request.max_people
                   krea_pose_model = parameters.pose_model_index(struct.borrow(request,field=pose_model),
                     struct.borrow(request,field=pose_finder))
+                  krea_pose_map = parameters.pose_map_index(struct.borrow(request,field=pose_map))
                   pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
-                    krea_pose_keypoint,krea_pose_people,krea_pose_model)
+                    krea_pose_keypoint,krea_pose_people,krea_pose_model,krea_pose_map)
                   model_index = parameters.krea_model_index()
                   resolution_index = h3.resolution_custom()
                   let _ = desk.set_number(session,"gen_model","selected",cast.float(model_index))
@@ -4756,7 +4758,7 @@ pub fn main(args: view<str>) -> i32
                 if array.len(chosen)!=0{
                   krea_pose_file=string.copy(str.view(array.borrow(chosen,0)))
                   pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
-                    krea_pose_keypoint,krea_pose_people,krea_pose_model)
+                    krea_pose_keypoint,krea_pose_people,krea_pose_model,krea_pose_map)
                 }
                 continue
               }
@@ -6665,6 +6667,8 @@ pub fn main(args: view<str>) -> i32
               continue }
             if id=="gen_krea_pose_model"{ krea_pose_model=pose_tool.model_of(desk.number(event,"value"))
               continue }
+            if id=="gen_krea_pose_map"{ krea_pose_map=pose_tool.map_of(desk.number(event,"value"))
+              continue }
             if id=="qwen_edit_lora_strength"{
               if array.len(qwen_edit_lora)>0{
                 struct.set(array.borrow(qwen_edit_lora,0),desk.number(event,"value"),field=strength)
@@ -7705,7 +7709,7 @@ pub fn main(args: view<str>) -> i32
             if id == "gen_krea_pose_clear" {
               krea_pose_file=string.new()
               pose_tool.show_krea(session,"",krea_pose_photo,krea_pose_scale,krea_pose_person,krea_pose_keypoint,krea_pose_people,
-                krea_pose_model)
+                krea_pose_model,krea_pose_map)
               continue
             }
             if id == "gen_h3image_pack_choose" {
@@ -10150,7 +10154,7 @@ pub fn main(args: view<str>) -> i32
                   pose:string.copy(str.view(krea_pose_file)),pose_scale:krea_pose_scale,
                   pose_photo:krea_pose_photo,person_threshold:krea_pose_person,keypoint_threshold:krea_pose_keypoint,
                   max_people:krea_pose_people,pose_model:parameters.pose_model_of(krea_pose_model),
-                  pose_finder:parameters.pose_finder_of(krea_pose_model)}
+                  pose_finder:parameters.pose_finder_of(krea_pose_model),pose_map:parameters.pose_map_of(krea_pose_map)}
                 if id == "gen_save_parameters" {
                   match parameters.encode_krea(request) {
                     ok(value) => { save_parameter_snapshot(session,output_directory,value) },

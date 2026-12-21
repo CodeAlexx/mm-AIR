@@ -254,6 +254,21 @@ fn krea_pose_photo() -> bool effects {alloc} {
   struct.set(photo,1001,field=max_people)
   match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
   match parameters.validate_pose_detection(0.0,1.0,1000) { ok(_) => {},err(_) => { return false }, }
+  // Pose LoRA: old records load as the body release; "full" round-trips; full map refuses a keypoint file.
+  if defaults.pose_map != "body" { return false }
+  struct.set(photo,2,field=max_people)
+  struct.set(photo,string.copy("full"),field=pose_map)
+  let full_text = match parameters.encode_krea(photo) { ok(v) => v,err(_) => { return false }, }
+  var full_back = match parameters.decode_krea(full_text) { ok(v) => v,err(_) => { return false }, }
+  if full_back.pose_map != "full" { return false }
+  match parameters.validate_krea(photo) { ok(_) => {},err(_) => { return false }, }
+  struct.set(photo,false,field=pose_photo)
+  struct.set(photo,string.copy("/tmp/pose.json"),field=pose)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
+  struct.set(photo,string.copy("/tmp/pose.png"),field=pose)
+  match parameters.validate_krea(photo) { ok(_) => {},err(_) => { return false }, }
+  struct.set(photo,string.copy("hands"),field=pose_map)
+  match parameters.validate_krea(photo) { ok(_) => { return false },err(_) => {}, }
   // Pose video settings: even sizes 64..4096, 1..120 fps, max frames 0 (whole video) .. 100000.
   if not parameters.is_video_file("/tmp/clip.MP4") or parameters.is_video_file("/tmp/clip.png") { return false }
   match parameters.validate_pose_video(832,480,24,0) { ok(_) => {},err(_) => { return false }, }

@@ -768,6 +768,10 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
   }
   if request.pose != "" {
     release_krea_runtime(runtime)
+    if str.view(struct.borrow(request,field=pose_map)) == "full" {
+      let given: string = if request.pose_photo { string.new() } else { string.copy(struct.borrow(request,field=pose)) }
+      return full_map_pose(owned,request,given,seed,sender,cancel_path)
+    }
     // Pose control: native geometry, the release's own input layer and LoRA (unmerged); the pose is a
     // skeleton raster used as is (.png) or a keypoint file drawn at its own canvas (.json).
     let release = match required_environment("MM_AIR_KREA_POSE_RELEASE") {
@@ -1630,6 +1634,39 @@ fn apply_kvsr(job:ref<Job>,generated:Outcome own,
 }
 
 // A finished picture through Kandinsky ImageSR, run after the generation like a generation of its own.
+// Krea 2 with the full-map pose LoRA (MM_AIR_KREA_POSE_FULLMAP_LORA): the pose picture (a full pose map, or drawn
+// from a photo of a person at the request size beside the output as OUTPUT stem + ".pose.png") conditions the text
+// encoder and the DiT as a reference image, with isolated reference attention; control scale = the LoRA strength.
+fn full_map_pose(owned:ref<KreaJob>,request:ref<parameters.KreaRequest>,given:string own,seed:u64,
+    sender:ref<option<channel.Sender>>,cancel_path:str)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,net,time} {
+  let lora_file = match required_environment("MM_AIR_KREA_POSE_FULLMAP_LORA") {
+    ok(value) => value,
+    err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
+  }
+  var picture: string = given
+  if request.pose_photo {
+    report(sender,"Finding the pose in the photo and drawing the full pose map")
+    let made: str = str.view(struct.borrow(request,field=output))
+    let drawn: string = if text.ends_with(made,".png") {
+      text.concat(str.slice(made,0,str.len(made)-4),".pose.png") } else { text.concat(made,".pose.png") }
+    match pose_picture_from_photo(struct.borrow(request,field=pose),str.view(drawn),
+        pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people),
+        request.width,request.height,struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder),true) {
+      ok(_) => { picture = string.copy(str.view(drawn)) },
+      err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
+    }
+  }
+  var adapters: array<krea_lora.Request> = [krea_lora.Request {path:lora_file,strength:cast.float(request.pose_scale)}]
+  let run = krea_session.ReferenceRequest {picture:picture,prompt:string.copy(struct.borrow(request,field=prompt)),
+    seed:seed,settings:krea_config.Config {width:request.width,height:request.height},requests:adapters,
+    isolate_reference:true}
+  match krea_session.run_reference_to_png(struct.borrow(owned,field=sources),run,
+      str.view(struct.borrow(request,field=output)),sender,cancel_path) {
+    ok(_) => outcome(true,struct.borrow(request,field=output),"Linked AIR Krea 2 Turbo full-map pose image completed"),
+    err(message) => outcome(false,struct.borrow(request,field=output),message),
+  }
+}
+
 // ---- Pose from a photo (native AIR DWPose, models/dwpose/pose_photo.ai) ----
 // The DWPose folder (yolox_l.onnx, dw-ll_ucoco_384.onnx): MM_AIR_DWPOSE_DIR, else ~/models/dwpose
 // (the AIR pose tools' own default).
@@ -1665,12 +1702,20 @@ pub fn pose_detection(person:f64,keypoint:f64,max_people:u64) -> pose_photo.Sett
 // model: "dwpose", "sapiens2-0.4b" or "sapiens2-1b"; finder (Sapiens2 only): "detr" or "yolox".
 pub fn pose_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,to_h:u64,model:str,finder:str)
     -> result<u64,string> effects {alloc,env,fs.meta,fs.read,fs.write,gpu} {
+  pose_picture_from_photo(photo,out,settings,to_w,to_h,model,finder,false)
+}
+
+// pose_from_photo, or with FULL the full pose map (body, hands and face) the full-map pose LoRA reads.
+pub fn pose_picture_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,to_h:u64,model:str,finder:str,
+    full:bool) -> result<u64,string> effects {alloc,env,fs.meta,fs.read,fs.write,gpu} {
   let directory = try dwpose_directory()
   var found: pose_photo.Condition = if sapiens2_apps.is_sapiens2(model) {
     let folder = try sapiens2_directory()
-    try sapiens2_apps.condition(str.view(folder),model,finder,str.view(directory),photo,settings,to_w,to_h)
+    if full { try sapiens2_apps.full_map(str.view(folder),model,finder,str.view(directory),photo,settings,to_w,to_h) }
+    else { try sapiens2_apps.condition(str.view(folder),model,finder,str.view(directory),photo,settings,to_w,to_h) }
   } else {
-    try pose_photo.condition(str.view(directory),photo,settings,to_w,to_h)
+    if full { try pose_photo.full_map(str.view(directory),photo,settings,to_w,to_h) }
+    else { try pose_photo.condition(str.view(directory),photo,settings,to_w,to_h) }
   }
   let people: u64 = array.len(struct.borrow(struct.borrow(found,field=record),field=values)) / 51
   if people == 0 { return result.err("No person was found in the photo") }

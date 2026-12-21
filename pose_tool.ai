@@ -171,8 +171,9 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
 
 /// Generate's Krea 2 pose controls from the current choice.
 pub fn show_krea(session: ref<desk.Session>, file: str, photo: bool, scale: f64, person: f64, keypoint: f64,
-    max_people: u64, pose_model: u64) -> unit effects {alloc,net,time} {
+    max_people: u64, pose_model: u64, pose_map: u64) -> unit effects {alloc,net,time} {
   let _ = desk.set_number(session, "gen_krea_pose_model", "selected", cast.float(pose_model))
+  let _ = desk.set_number(session, "gen_krea_pose_map", "selected", cast.float(pose_map))
   let chosen: bool = str.len(file) != 0
   let _ = desk.set_text(session, "gen_krea_pose_name", if chosen { path.basename(file) } else { string.copy("None") })
   let _ = desk.set_bool(session, "gen_krea_pose_clear", "sensitive", chosen)
@@ -185,6 +186,9 @@ pub fn show_krea(session: ref<desk.Session>, file: str, photo: bool, scale: f64,
 }
 
 pub fn people_of(value: f64) -> u64 effects {} { count_of(value) }
+
+/// A "Pose LoRA" dropdown position (0 = Body when out of range).
+pub fn map_of(value: f64) -> u64 effects {} { if count_of(value) == 1 { 1 } else { 0 } }
 
 /// A "Pose model" dropdown position (0 = DWPose when out of range).
 pub fn model_of(value: f64) -> u64 effects {} {
