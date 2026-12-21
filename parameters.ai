@@ -840,7 +840,34 @@ pub fn decode_moss(source:str) -> result<MossRequest,string> effects {alloc} {
 pub type KreaRequest = struct {
   prompt:string,seed:i64,width:u64,height:u64,output:string,loras:array<LoraEntry>,
   pose:string = "",pose_scale:f64 = 1.0,
-  pose_photo:bool = false,person_threshold:f64 = 0.5,keypoint_threshold:f64 = 0.5,max_people:u64 = 0
+  pose_photo:bool = false,person_threshold:f64 = 0.5,keypoint_threshold:f64 = 0.5,max_people:u64 = 0,
+  pose_model:string = "dwpose",pose_finder:string = "detr"
+}
+
+// The pose models of "Pose model" (Pose tool and Krea pose from a photo), in dropdown order: the model and the person
+// finder. "dwpose" finds people with its own YOLOX; Sapiens2 (models/sapiens2) takes Meta's DETR finder (the
+// creator's route) or DWPose's YOLOX.
+pub fn pose_model_count() -> u64 effects {} { 5 }
+pub fn pose_model_of(index: u64) -> string effects {alloc} {
+  if index == 1 or index == 2 { return string.copy("sapiens2-0.4b") }
+  if index == 3 or index == 4 { return string.copy("sapiens2-1b") }
+  string.copy("dwpose")
+}
+pub fn pose_finder_of(index: u64) -> string effects {alloc} {
+  if index == 2 or index == 4 { string.copy("yolox") } else { string.copy("detr") }
+}
+pub fn pose_model_index(model: str, finder: str) -> u64 effects {} {
+  let yolox: bool = finder == "yolox"
+  if model == "sapiens2-0.4b" { return if yolox { 2 } else { 1 } }
+  if model == "sapiens2-1b" { return if yolox { 4 } else { 3 } }
+  0
+}
+pub fn validate_pose_model(model: str, finder: str) -> result<unit,string> effects {alloc} {
+  if not (model == "dwpose" or model == "sapiens2-0.4b" or model == "sapiens2-1b") {
+    return result.err(text.concat("Unknown pose model ", model))
+  }
+  if not (finder == "detr" or finder == "yolox") { return result.err(text.concat("Unknown person finder ", finder)) }
+  result.ok(())
 }
 
 // The photo-to-pose settings shared by Krea pose from a photo and the Pose tool.
@@ -1156,6 +1183,7 @@ pub fn validate_krea(request: ref<KreaRequest>) -> result<unit,string> effects {
         return result.err("The photo of a person must be a .png, .jpg or .webp picture")
       }
       let _ = try validate_pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people)
+      let _ = try validate_pose_model(struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder))
     } else if not text.ends_with(lowered,".png") and not text.ends_with(lowered,".json") {
       return result.err("Pose control takes a .png skeleton raster or a .json keypoint file")
     }
@@ -1194,6 +1222,8 @@ pub fn encode_krea(request: ref<KreaRequest>) -> result<string,string> effects {
       codec.field_f64(out,"person_threshold",request.person_threshold)
       codec.field_f64(out,"keypoint_threshold",request.keypoint_threshold)
       codec.field_u64(out,"max_people",request.max_people)
+      codec.field_text(out,"pose_model",struct.borrow(request,field=pose_model))
+      codec.field_text(out,"pose_finder",struct.borrow(request,field=pose_finder))
     }
   }
   codec.key(out,"loras")
@@ -1253,6 +1283,13 @@ pub fn decode_krea(source: str) -> result<KreaRequest,string> effects {alloc} {
         request.keypoint_threshold = try optional_f64(document,"keypoint_threshold",0.5)
         request.max_people = match json.get(document,json.root(),"max_people") {
           some(_) => try count(document,"max_people"), none => 0,
+        }
+        // Older records have no pose model: they were made with DWPose.
+        request.pose_model = match json.get(document,json.root(),"pose_model") {
+          some(_) => try string_field(document,"pose_model"), none => string.copy("dwpose"),
+        }
+        request.pose_finder = match json.get(document,json.root(),"pose_finder") {
+          some(_) => try string_field(document,"pose_finder"), none => string.copy("detr"),
         }
       }
     },

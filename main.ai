@@ -1266,7 +1266,7 @@ fn filter_parameters(session:ref<desk.Session>,query:str,model:u32,swap_mode:u32
   let _=desk.set_bool(session,"gen_krea_sampling","visible",krea and
     (wanted=="" or text.contains("krea resolution schedule scheduler solver sampler steps",wanted)))
   let _=desk.set_bool(session,"gen_krea_pose","visible",krea and
-    (wanted=="" or text.contains("krea pose photo person keypoint people skeleton control scale",wanted)))
+    (wanted=="" or text.contains("krea pose photo person keypoint people skeleton control scale model sapiens2 dwpose finder",wanted)))
   let _ = desk.set_bool(session,"gen_seed_group","visible",wanted == "" or
     text.contains("seed random deterministic",wanted))
   let _ = desk.set_bool(session,"gen_h3_core_group","visible",not image_model and
@@ -2450,6 +2450,7 @@ pub fn main(args: view<str>) -> i32
   var krea_pose_person: f64 = 0.5
   var krea_pose_keypoint: f64 = 0.5
   var krea_pose_people: u64 = 0
+  var krea_pose_model: u64 = 0
   var selected_visual: string = string.new()
   var selected_audio: string = string.new()
   var saved_parameters: string = string.new()
@@ -3441,8 +3442,10 @@ pub fn main(args: view<str>) -> i32
                   krea_pose_person = request.person_threshold
                   krea_pose_keypoint = request.keypoint_threshold
                   krea_pose_people = request.max_people
+                  krea_pose_model = parameters.pose_model_index(struct.borrow(request,field=pose_model),
+                    struct.borrow(request,field=pose_finder))
                   pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
-                    krea_pose_keypoint,krea_pose_people)
+                    krea_pose_keypoint,krea_pose_people,krea_pose_model)
                   model_index = parameters.krea_model_index()
                   resolution_index = h3.resolution_custom()
                   let _ = desk.set_number(session,"gen_model","selected",cast.float(model_index))
@@ -4467,12 +4470,14 @@ pub fn main(args: view<str>) -> i32
                   if pose_state.video {
                     var work = generation.PoseVideoJob {video:string.copy(str.view(struct.borrow(pose_state,field=photo))),
                       reference:string.copy(str.view(struct.borrow(pose_state,field=reference))),output:output,
-                      width:pose_state.width,height:pose_state.height,fps:pose_state.fps,max_frames:pose_state.max_frames}
+                      width:pose_state.width,height:pose_state.height,fps:pose_state.fps,max_frames:pose_state.max_frames,
+                      model:parameters.pose_model_of(pose_state.pose_model),finder:parameters.pose_finder_of(pose_state.pose_model)}
                     array.push(pose_jobs,task.spawn(work,fn=generation.run_pose_video))
                   } else {
                     var work = generation.PoseJob {photo:string.copy(str.view(struct.borrow(pose_state,field=photo))),
                       output:output,person_threshold:pose_state.person,keypoint_threshold:pose_state.keypoint,
-                      max_people:pose_state.max_people}
+                      max_people:pose_state.max_people,model:parameters.pose_model_of(pose_state.pose_model),
+                      finder:parameters.pose_finder_of(pose_state.pose_model)}
                     array.push(pose_jobs,task.spawn(work,fn=generation.run_pose))
                   }
                   let _ = desk.set_bool(session,"pose_make","sensitive",false)
@@ -4751,7 +4756,7 @@ pub fn main(args: view<str>) -> i32
                 if array.len(chosen)!=0{
                   krea_pose_file=string.copy(str.view(array.borrow(chosen,0)))
                   pose_tool.show_krea(session,str.view(krea_pose_file),krea_pose_photo,krea_pose_scale,krea_pose_person,
-                    krea_pose_keypoint,krea_pose_people)
+                    krea_pose_keypoint,krea_pose_people,krea_pose_model)
                 }
                 continue
               }
@@ -6658,6 +6663,8 @@ pub fn main(args: view<str>) -> i32
               continue }
             if id=="gen_krea_pose_people"{ krea_pose_people=pose_tool.people_of(desk.number(event,"value"))
               continue }
+            if id=="gen_krea_pose_model"{ krea_pose_model=pose_tool.model_of(desk.number(event,"value"))
+              continue }
             if id=="qwen_edit_lora_strength"{
               if array.len(qwen_edit_lora)>0{
                 struct.set(array.borrow(qwen_edit_lora,0),desk.number(event,"value"),field=strength)
@@ -7697,7 +7704,8 @@ pub fn main(args: view<str>) -> i32
             }
             if id == "gen_krea_pose_clear" {
               krea_pose_file=string.new()
-              pose_tool.show_krea(session,"",krea_pose_photo,krea_pose_scale,krea_pose_person,krea_pose_keypoint,krea_pose_people)
+              pose_tool.show_krea(session,"",krea_pose_photo,krea_pose_scale,krea_pose_person,krea_pose_keypoint,krea_pose_people,
+                krea_pose_model)
               continue
             }
             if id == "gen_h3image_pack_choose" {
@@ -10141,7 +10149,8 @@ pub fn main(args: view<str>) -> i32
                   width:width,height:height,output:string.copy(output_media),loras:parameters.clone_loras(generate_loras),
                   pose:string.copy(str.view(krea_pose_file)),pose_scale:krea_pose_scale,
                   pose_photo:krea_pose_photo,person_threshold:krea_pose_person,keypoint_threshold:krea_pose_keypoint,
-                  max_people:krea_pose_people}
+                  max_people:krea_pose_people,pose_model:parameters.pose_model_of(krea_pose_model),
+                  pose_finder:parameters.pose_finder_of(krea_pose_model)}
                 if id == "gen_save_parameters" {
                   match parameters.encode_krea(request) {
                     ok(value) => { save_parameter_snapshot(session,output_directory,value) },

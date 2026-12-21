@@ -55,6 +55,7 @@ import std.inference.krea2.lora as krea_lora
 import std.inference.krea2.pose_control as krea_pose
 import ".air/deps/dwpose/pose_photo.ai" as pose_photo
 import ".air/deps/dwpose/pose_video.ai" as pose_video
+import ".air/deps/sapiens2/apps.ai" as sapiens2_apps
 import std.inference.krea2.sampler as krea_sampler
 import ".air/deps/qwenimage21/session.ai" as qwen_image_session
 import ".air/deps/qwenimage21/generate.ai" as qwen_image_generate
@@ -774,7 +775,8 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
       err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
     }
     let is_json = text.ends_with(text.lower_ascii(struct.borrow(request,field=pose)),".json")
-    // A photo of a person: DWPose finds the people and the pose picture is drawn at the request size beside
+    // A photo of a person: the chosen pose model (DWPose or Sapiens2) finds the people and the pose picture is drawn
+    // at the request size beside
     // the output (OUTPUT stem + ".pose.png"); the pose run then takes that picture.
     var pose_png = if is_json { string.new() } else { string.copy(struct.borrow(request,field=pose)) }
     if request.pose_photo {
@@ -784,7 +786,7 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
         text.concat(str.slice(made,0,str.len(made)-4),".pose.png") } else { text.concat(made,".pose.png") }
       match pose_from_photo(struct.borrow(request,field=pose),str.view(drawn),
           pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people),
-          request.width,request.height) {
+          request.width,request.height,struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder)) {
         ok(_) => { pose_png = string.copy(str.view(drawn)) },
         err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
       }
@@ -1642,15 +1644,34 @@ pub fn dwpose_directory() -> result<string,string> effects {alloc,env,fs.read,fs
   }
 }
 
+// The Sapiens2 folder (pose/sapiens2_0.4b_pose.safetensors, pose/sapiens2_1b_pose.safetensors,
+// detector/detr-resnet-101-dc5/): MM_AIR_SAPIENS2_DIR, else ~/models/sapiens2.
+pub fn sapiens2_directory() -> result<string,string> effects {alloc,env,fs.read,fs.meta} {
+  match try runtime_config.value("MM_AIR_SAPIENS2_DIR") {
+    some(value) => { if str.len(str.view(value)) != 0 { return result.ok(value) } },
+    none => {},
+  }
+  match system.home_directory() {
+    some(home) => result.ok(path.join(str.view(home),"models/sapiens2")),
+    none => result.err("Set MM_AIR_SAPIENS2_DIR"),
+  }
+}
+
 pub fn pose_detection(person:f64,keypoint:f64,max_people:u64) -> pose_photo.Settings effects {} {
   pose_photo.Settings {person_confidence:person,keypoint_confidence:keypoint,max_people:max_people}
 }
 
 // Photo -> pose picture PNG at `out` (to_w/to_h 0 = the photo's own size, else cover + center crop).
-pub fn pose_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,to_h:u64)
+// model: "dwpose", "sapiens2-0.4b" or "sapiens2-1b"; finder (Sapiens2 only): "detr" or "yolox".
+pub fn pose_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,to_h:u64,model:str,finder:str)
     -> result<u64,string> effects {alloc,env,fs.meta,fs.read,fs.write,gpu} {
   let directory = try dwpose_directory()
-  var found: pose_photo.Condition = try pose_photo.condition(str.view(directory),photo,settings,to_w,to_h)
+  var found: pose_photo.Condition = if sapiens2_apps.is_sapiens2(model) {
+    let folder = try sapiens2_directory()
+    try sapiens2_apps.condition(str.view(folder),model,finder,str.view(directory),photo,settings,to_w,to_h)
+  } else {
+    try pose_photo.condition(str.view(directory),photo,settings,to_w,to_h)
+  }
   let people: u64 = array.len(struct.borrow(struct.borrow(found,field=record),field=values)) / 51
   if people == 0 { return result.err("No person was found in the photo") }
   try pose_photo.write(found,out,"")
@@ -1658,14 +1679,16 @@ pub fn pose_from_photo(photo:str,out:str,settings:pose_photo.Settings,to_w:u64,t
 }
 
 // The Pose tool: a photo of a person in, the Krea 2 pose picture (at the photo's size) out.
-pub type PoseJob=struct {photo:string,output:string,person_threshold:f64,keypoint_threshold:f64,max_people:u64}
+pub type PoseJob=struct {photo:string,output:string,person_threshold:f64,keypoint_threshold:f64,max_people:u64,
+  model:string,finder:string}
 
 pub fn run_pose(job:PoseJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.write,gpu,time} {
   var owned=job
   let output=string.copy(struct.borrow(owned,field=output))
   let started=time.monotonic_ns()
   match pose_from_photo(struct.borrow(owned,field=photo),str.view(output),
-      pose_detection(owned.person_threshold,owned.keypoint_threshold,owned.max_people),0,0){
+      pose_detection(owned.person_threshold,owned.keypoint_threshold,owned.max_people),0,0,
+      struct.borrow(owned,field=model),struct.borrow(owned,field=finder)){
     ok(people)=>outcome_metrics(true,str.view(output),str.view(text.concat("Pose picture saved · ",
       str.view(text.concat(str.view(string.from_int(people)),if people==1{" person"}else{" people"})))),
       (time.monotonic_ns()-started)/1000000,0),
@@ -1675,7 +1698,8 @@ pub fn run_pose(job:PoseJob own)->Outcome effects {alloc,env,fs.meta,fs.read,fs.
 
 // The Pose tool with a video: the pose guide video (models/dwpose/pose_video.ai) at WIDTH x HEIGHT and FPS, the
 // first max_frames frames (0 = all), optionally fitted to the person in a reference picture.
-pub type PoseVideoJob=struct {video:string,reference:string,output:string,width:u64,height:u64,fps:u64,max_frames:u64}
+pub type PoseVideoJob=struct {video:string,reference:string,output:string,width:u64,height:u64,fps:u64,max_frames:u64,
+  model:string,finder:string}
 
 // The library's words for a reference it cannot fit, in plain words.
 fn pose_video_problem(message:str)->string effects {alloc} {
@@ -1698,8 +1722,17 @@ pub fn run_pose_video(job:PoseVideoJob own)->Outcome effects {alloc,env,fs.meta,
   settings.max_frames=owned.max_frames
   // Frames are made and removed in OUTPUT.frames, as the AIR pose video tool does.
   let work=text.concat(str.view(output),".frames")
-  let done=pose_video.pose_video(str.view(directory),struct.borrow(owned,field=video),struct.borrow(owned,field=reference),
-    settings,str.view(output),"",str.view(work))
+  let done=if sapiens2_apps.is_sapiens2(struct.borrow(owned,field=model)) {
+    match sapiens2_directory() {
+      ok(folder)=>sapiens2_apps.pose_video_with(str.view(folder),struct.borrow(owned,field=model),
+        struct.borrow(owned,field=finder),str.view(directory),struct.borrow(owned,field=video),
+        struct.borrow(owned,field=reference),settings,str.view(output),"",str.view(work)),
+      err(message)=>result.err(message),
+    }
+  } else {
+    pose_video.pose_video(str.view(directory),struct.borrow(owned,field=video),struct.borrow(owned,field=reference),
+      settings,str.view(output),"",str.view(work))
+  }
   let _=files.remove(str.view(work))
   match done{
     ok(summary)=>outcome_metrics(true,str.view(output),str.view(text.concat("Pose video saved · ",

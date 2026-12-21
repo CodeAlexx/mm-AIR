@@ -29,7 +29,7 @@ pub fn keys()->array<string> effects{alloc}{
    "MM_AIR_FIBO_DEV_ROOT","MM_AIR_FIBO_EDIT_TURBO_ROOT","MM_AIR_FIBO_PIPELINE_PRESET",
    "MM_AIR_RELAYVSR_X2_DIR","MM_AIR_RELAYVSR_X4_DIR","MM_AIR_FIBO_EDIT_TURBO_INT8_SCALES",
    "MM_AIR_PI_H3_DIRECTORY","MM_AIR_H3_TEXT_DONOR","MM_AIR_H3_TEXT_KEY",
-   "MM_AIR_DEFAULT_LORAS"]
+   "MM_AIR_DEFAULT_LORAS","MM_AIR_DWPOSE_DIR","MM_AIR_SAPIENS2_DIR"]
 }
 pub fn index(id:str,browse:bool)->option<u64> effects{alloc}{
   var i:u64=0
@@ -58,6 +58,8 @@ fn default_for(index:u64)->string effects{alloc,env}{
       if index==41{return path.join(home,"models/RelayVSR_X4")}
       if index==43{return path.join(home,"models/pi-h3")}
       if index==44{return path.join(home,"models/Qwen3.5-2B")}
+      if index==47{return path.join(home,"models/dwpose")}
+      if index==48{return path.join(home,"models/sapiens2")}
       if index==45{return path.join(home,"models/PlatosKey/minimax-h3/qwen3.5/minimax_h3_32b_pk_ridge_qwen3.5_2b.safetensors")}},
     none=>{},}
   string.new()

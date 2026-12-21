@@ -11,16 +11,17 @@ import std.text as text
 import "parameters.ai" as parameters
 import "video_length.ai" as length
 
+// pose_model: the "Pose model" choice (parameters.pose_model_of / pose_finder_of: DWPose or Sapiens2).
 // photo: the opened photo or video (video true for a video). Video size 832 x 480 is an agent assumption.
 // seconds: the length the user set (0 = whole video); max_frames is that length at fps and is what the job gets.
 pub type State = struct {
   photo: string, video: bool, person: f64, keypoint: f64, max_people: u64, result: string,
-  reference: string, width: u64, height: u64, fps: u64, max_frames: u64, seconds: f64
+  reference: string, width: u64, height: u64, fps: u64, max_frames: u64, seconds: f64, pose_model: u64
 }
 
 pub fn create() -> State effects {alloc} {
   State { photo: string.new(), video: false, person: 0.5, keypoint: 0.5, max_people: 0, result: string.new(),
-    reference: string.new(), width: 832, height: 480, fps: 24, max_frames: 0, seconds: 0.0 }
+    reference: string.new(), width: 832, height: 480, fps: 24, max_frames: 0, seconds: 0.0, pose_model: 0 }
 }
 
 // start: run the Pose job (a pose video when st.video) with the settings in the state.
@@ -104,6 +105,7 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
     return Reply { start: false }
   }
   if kind == "change" {
+    if id == "pose_model" { struct.set(st, model_of(desk.number(event, "value")), field=pose_model) }
     if id == "pose_person" { struct.set(st, desk.number(event, "value"), field=person) }
     if id == "pose_keypoint" { struct.set(st, desk.number(event, "value"), field=keypoint) }
     if id == "pose_people" { struct.set(st, count_of(desk.number(event, "value")), field=max_people) }
@@ -169,7 +171,8 @@ pub fn handle(session: ref<desk.Session>, st: ref<State>, event: ref<json.Docume
 
 /// Generate's Krea 2 pose controls from the current choice.
 pub fn show_krea(session: ref<desk.Session>, file: str, photo: bool, scale: f64, person: f64, keypoint: f64,
-    max_people: u64) -> unit effects {alloc,net,time} {
+    max_people: u64, pose_model: u64) -> unit effects {alloc,net,time} {
+  let _ = desk.set_number(session, "gen_krea_pose_model", "selected", cast.float(pose_model))
   let chosen: bool = str.len(file) != 0
   let _ = desk.set_text(session, "gen_krea_pose_name", if chosen { path.basename(file) } else { string.copy("None") })
   let _ = desk.set_bool(session, "gen_krea_pose_clear", "sensitive", chosen)
@@ -182,3 +185,9 @@ pub fn show_krea(session: ref<desk.Session>, file: str, photo: bool, scale: f64,
 }
 
 pub fn people_of(value: f64) -> u64 effects {} { count_of(value) }
+
+/// A "Pose model" dropdown position (0 = DWPose when out of range).
+pub fn model_of(value: f64) -> u64 effects {} {
+  let i: u64 = count_of(value)
+  if i < parameters.pose_model_count() { i } else { 0 }
+}
