@@ -1643,21 +1643,43 @@ fn full_map_pose(owned:ref<KreaJob>,request:ref<parameters.KreaRequest>,given:st
     ok(value) => value,
     err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
   }
-  var picture: string = given
   if request.pose_photo {
-    report(sender,"Finding the pose in the photo and drawing the full pose map")
-    let made: str = str.view(struct.borrow(request,field=output))
-    let drawn: string = if text.ends_with(made,".png") {
-      text.concat(str.slice(made,0,str.len(made)-4),".pose.png") } else { text.concat(made,".pose.png") }
-    match pose_picture_from_photo(struct.borrow(request,field=pose),str.view(drawn),
-        pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people),
-        request.width,request.height,struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder),true) {
-      ok(_) => { picture = string.copy(str.view(drawn)) },
+    // A photo: the body pose picture (OUTPUT stem + ".pose.png") drives the body pose-control release and the full
+    // pose map (OUTPUT stem + ".fullpose.png", body, hands, face) rides along as an isolated reference picture with
+    // the full-map LoRA beside the release's own adapters (two LoRA files, applied at run time).
+    let release = match required_environment("MM_AIR_KREA_POSE_RELEASE") {
+      ok(value) => value,
       err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
     }
+    report(sender,"Finding the pose in the photo and drawing the body and full pose maps")
+    let made: str = str.view(struct.borrow(request,field=output))
+    let stem: str = if text.ends_with(made,".png") { str.slice(made,0,str.len(made)-4) } else { made }
+    let body_png: string = text.concat(stem,".pose.png")
+    let full_png: string = text.concat(stem,".fullpose.png")
+    let detection = pose_detection(request.person_threshold,request.keypoint_threshold,request.max_people)
+    match pose_picture_from_photo(struct.borrow(request,field=pose),str.view(body_png),detection,
+        request.width,request.height,struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder),false) {
+      ok(_) => {},
+      err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
+    }
+    match pose_picture_from_photo(struct.borrow(request,field=pose),str.view(full_png),detection,
+        request.width,request.height,struct.borrow(request,field=pose_model),struct.borrow(request,field=pose_finder),true) {
+      ok(_) => {},
+      err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
+    }
+    let condition = krea_pose.Request {release:release,pose_png:body_png,keypoints:string.new(),
+      prompt:string.copy(struct.borrow(request,field=prompt)),seed:seed,control_scale:cast.float(request.pose_scale),
+      width:0,height:0,trace_dir:string.new(),reference_png:full_png,full_map_lora:lora_file,
+      full_map_strength:cast.float(request.pose_scale)}
+    return match krea_pose.run_to_png(struct.borrow(owned,field=sources),condition,
+        str.view(struct.borrow(request,field=output)),0,sender,cancel_path) {
+      ok(_) => outcome(true,struct.borrow(request,field=output),"Linked AIR Krea 2 Turbo full-map pose image completed"),
+      err(message) => outcome(false,struct.borrow(request,field=output),message),
+    }
   }
+  // A ready full pose map (.png): it conditions the run as an isolated reference picture with the full-map LoRA.
   var adapters: array<krea_lora.Request> = [krea_lora.Request {path:lora_file,strength:cast.float(request.pose_scale)}]
-  let run = krea_session.ReferenceRequest {picture:picture,prompt:string.copy(struct.borrow(request,field=prompt)),
+  let run = krea_session.ReferenceRequest {picture:given,prompt:string.copy(struct.borrow(request,field=prompt)),
     seed:seed,settings:krea_config.Config {width:request.width,height:request.height},requests:adapters,
     isolate_reference:true}
   match krea_session.run_reference_to_png(struct.borrow(owned,field=sources),run,
