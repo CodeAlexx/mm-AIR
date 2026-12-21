@@ -795,7 +795,7 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
         err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
       }
     }
-    let condition = krea_pose.Request {release:release,
+    var condition = krea_pose.Request {release:release,
       pose_png:pose_png,
       keypoints:if is_json { string.copy(struct.borrow(request,field=pose)) } else { string.new() },
       prompt:string.copy(struct.borrow(request,field=prompt)),seed:seed,control_scale:cast.float(request.pose_scale),
@@ -1667,10 +1667,13 @@ fn full_map_pose(owned:ref<KreaJob>,request:ref<parameters.KreaRequest>,given:st
       ok(_) => {},
       err(message) => { return outcome(false,struct.borrow(request,field=output),message) },
     }
-    let condition = krea_pose.Request {release:release,pose_png:body_png,keypoints:string.new(),
+    var condition = krea_pose.Request {release:release,pose_png:body_png,keypoints:string.new(),
       prompt:string.copy(struct.borrow(request,field=prompt)),seed:seed,control_scale:cast.float(request.pose_scale),
       width:0,height:0,trace_dir:string.new(),reference_png:full_png,full_map_lora:lora_file,
-      full_map_strength:cast.float(request.pose_scale)}
+      full_map_strength:cast.float(request.pose_scale),
+      // The photo itself seeds the first denoising step so the body layout is the photo's; the prompt repaints
+      // the person from step 2 on.
+      start_png:string.copy(struct.borrow(request,field=pose)),start_step:1}
     return match krea_pose.run_to_png(struct.borrow(owned,field=sources),condition,
         str.view(struct.borrow(request,field=output)),0,sender,cancel_path) {
       ok(_) => outcome(true,struct.borrow(request,field=output),"Linked AIR Krea 2 Turbo full-map pose image completed"),
