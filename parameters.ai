@@ -844,7 +844,7 @@ pub type KreaRequest = struct {
   pose_model:string = "dwpose",pose_finder:string = "detr",
   // "body": the pose-control release (body joints); "full": the full-map pose LoRA (body, hands and face) with the
   // pose picture as a reference image (control scale = the LoRA strength).
-  pose_map:string = "body"
+  pose_map:string = "full"
 }
 
 pub fn pose_map_of(index: u64) -> string effects {alloc} { if index == 1 { string.copy("full") } else { string.copy("body") } }
@@ -1195,9 +1195,7 @@ pub fn validate_krea(request: ref<KreaRequest>) -> result<unit,string> effects {
     }
     let map: str = str.view(struct.borrow(request,field=pose_map))
     if map != "body" and map != "full" { return result.err(text.concat("Unknown pose LoRA ", map)) }
-    if map == "full" and not request.pose_photo and text.ends_with(lowered,".json") {
-      return result.err("The full-map pose LoRA takes a photo of a person or a full pose picture (.png), not a keypoint file")
-    }
+    // A keypoint file (.json) is body joints only: it runs Body whatever the Pose LoRA choice (generate.ai).
     if not math.is_finite(request.pose_scale) or request.pose_scale <= 0.0 or request.pose_scale > 3.0 {
       return result.err("Pose control scale must be above 0 and at most 3 (1.0 is the default)")
     }

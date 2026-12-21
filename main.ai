@@ -2451,7 +2451,7 @@ pub fn main(args: view<str>) -> i32
   var krea_pose_keypoint: f64 = 0.5
   var krea_pose_people: u64 = 0
   var krea_pose_model: u64 = 0
-  var krea_pose_map: u64 = 0
+  var krea_pose_map: u64 = 1
   var selected_visual: string = string.new()
   var selected_audio: string = string.new()
   var saved_parameters: string = string.new()

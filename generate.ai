@@ -768,7 +768,9 @@ fn run_krea_inner(owned: ref<KreaJob>,sender:ref<option<channel.Sender>>,policy:
   }
   if request.pose != "" {
     release_krea_runtime(runtime)
-    if str.view(struct.borrow(request,field=pose_map)) == "full" {
+    let keypoint_file: bool = not request.pose_photo and
+      text.ends_with(text.lower_ascii(struct.borrow(request,field=pose)),".json")
+    if str.view(struct.borrow(request,field=pose_map)) == "full" and not keypoint_file {
       let given: string = if request.pose_photo { string.new() } else { string.copy(struct.borrow(request,field=pose)) }
       return full_map_pose(owned,request,given,seed,sender,cancel_path)
     }
